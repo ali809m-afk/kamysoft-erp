@@ -5,19 +5,28 @@ const BalanceSheet = ({ currentLanguage, formatCurrency, headers }) => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let active = true;
+        setLoading(true);
         fetch('/api/reports/balance-sheet', { headers })
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(resData => {
-                setData(resData);
-                setLoading(false);
+                if (active && resData && !resData.error) {
+                    setData(resData);
+                }
             })
             .catch(err => {
                 console.error(err);
-                setLoading(false);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
             });
+        return () => { active = false; };
     }, [headers]);
 
-    if (loading || (!data && !data?.error)) {
+    if (loading) {
         return (
             <div className="glass-card" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-secondary)' }}>
                 {currentLanguage === 'ar' ? 'جاري التحميل...' : 'Loading...'}

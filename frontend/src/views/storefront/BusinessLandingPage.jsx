@@ -7,6 +7,7 @@ const BusinessLandingPage = ({ tenantId, currentLanguage, setLanguage, initialSe
     const isAr = currentLanguage === 'ar';
     const lang = isAr ? 'ar' : 'en';
     const [settings, setSettings] = useState(initialSettings || null);
+    const [settingsLoaded, setSettingsLoaded] = useState(Boolean(initialSettings));
     const [products, setProducts] = useState([]);
     const [loaded, setLoaded] = useState(false);
     const [category, setCategory] = useState('all');
@@ -14,11 +15,12 @@ const BusinessLandingPage = ({ tenantId, currentLanguage, setLanguage, initialSe
     useEffect(() => {
         const headers = { 'x-tenant-id': tenantId || 'default' };
         fetch('/api/settings', { headers })
-            .then(res => res.json())
+            .then(res => (res.ok ? res.json() : null))
             .then(data => { if (data && !data.error) setSettings(data); })
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => setSettingsLoaded(true));
         fetch('/api/storefront/products', { headers })
-            .then(res => res.json())
+            .then(res => (res.ok ? res.json() : []))
             .then(data => setProducts(Array.isArray(data) ? data : []))
             .catch(() => {})
             .finally(() => setLoaded(true));
@@ -88,9 +90,9 @@ const BusinessLandingPage = ({ tenantId, currentLanguage, setLanguage, initialSe
         visit: isAr ? 'نسعد بزيارتكم وخدمتكم' : 'We look forward to serving you'
     };
 
-    // Until the store's settings arrive, show a neutral screen instead of flashing
+    // Until the store's settings arrive (or fail), show a neutral screen instead of flashing
     // another business type's design
-    if (!settings && !sectorPreview) {
+    if (!settings && !settingsLoaded && !sectorPreview) {
         return (
             <div dir={isAr ? 'rtl' : 'ltr'} role="status" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: '#fff', color: '#6b7280', fontFamily: "'Outfit', 'Cairo', system-ui, sans-serif" }}>
                 {t.loading}

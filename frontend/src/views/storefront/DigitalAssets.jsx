@@ -5,19 +5,27 @@ const DigitalAssets = ({ headers, currentLanguage, translations }) => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let active = true;
+        setLoading(true);
         // Fetch products that are digital
         fetch('/api/products', { headers })
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(data => {
-                if (data && data.length > 0) {
-                    setAssets(data.filter(p => p.isDigital));
+                if (active) {
+                    setAssets(Array.isArray(data) ? data.filter(p => p.isDigital) : []);
                 }
-                setLoading(false);
             })
             .catch(err => {
                 console.error('Error fetching digital assets:', err);
-                setLoading(false);
+                if (active) setAssets([]);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
             });
+        return () => { active = false; };
     }, [headers]);
 
     return (

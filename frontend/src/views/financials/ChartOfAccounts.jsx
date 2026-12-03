@@ -7,13 +7,17 @@ const ChartOfAccounts = ({ currentLanguage, formatCurrency, headers }) => {
     const [form, setForm] = useState({ code: '', nameEN: '', nameAR: '', type: 'Asset' });
 
     const loadAccounts = () => {
+        setLoading(true);
         fetch('/api/accounts', { headers })
-            .then(res => res.json())
-            .then(data => {
-                setAccounts(data);
-                setLoading(false);
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
             })
-            .catch(() => setLoading(false));
+            .then(data => {
+                setAccounts(Array.isArray(data) ? data : []);
+            })
+            .catch(() => setAccounts([]))
+            .finally(() => setLoading(false));
     };
 
     useEffect(() => {

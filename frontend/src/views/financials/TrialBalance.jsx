@@ -5,16 +5,24 @@ const TrialBalance = ({ currentLanguage, formatCurrency, headers }) => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let active = true;
+        setLoading(true);
         fetch('/api/reports/trial-balance', { headers })
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(resData => {
-                setData(resData);
-                setLoading(false);
+                if (active) setData(Array.isArray(resData) ? resData : []);
             })
             .catch(err => {
                 console.error(err);
-                setLoading(false);
+                if (active) setData([]);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
             });
+        return () => { active = false; };
     }, [headers]);
 
     const validData = Array.isArray(data) ? data : [];
@@ -62,7 +70,7 @@ const TrialBalance = ({ currentLanguage, formatCurrency, headers }) => {
                                     </td>
                                 </tr>
                             ))}
-                            {data.filter(a => a.debit > 0 || a.credit > 0).length === 0 && (
+                            {validData.filter(a => a.debit > 0 || a.credit > 0).length === 0 && (
                                 <tr>
                                     <td colSpan="5" style={{ padding: '24px', textAlign: 'center', color: 'var(--text-secondary)' }}>
                                         {currentLanguage === 'ar' ? 'لا توجد حركات مالية بعد' : 'No financial transactions yet'}

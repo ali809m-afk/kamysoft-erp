@@ -5,13 +5,23 @@ const FinancialTransactions = ({ currentLanguage, formatCurrency, headers }) => 
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let active = true;
+        setLoading(true);
         fetch('/api/transactions', { headers })
-            .then(res => res.json())
-            .then(data => {
-                setTransactions(data);
-                setLoading(false);
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
             })
-            .catch(() => setLoading(false));
+            .then(data => {
+                if (active) setTransactions(Array.isArray(data) ? data : []);
+            })
+            .catch(() => {
+                if (active) setTransactions([]);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => { active = false; };
     }, [headers]);
 
     return (

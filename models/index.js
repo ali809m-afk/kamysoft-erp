@@ -844,7 +844,6 @@ module.exports = {
     ReturnInvoice,
     SubscriptionPayment,
     Account,
-    SubscriptionPayment,
     PropertyOwner,
     Property, Unit, Booking, GroupBlock, HotelService, PriceRule, MaintenanceTask, PropertyInvoice, LeaseContract, Lead, CustomDomain,
     PrinterConfig, RestaurantOrder, PrintAgent, PrintJob

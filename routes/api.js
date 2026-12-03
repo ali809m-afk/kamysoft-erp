@@ -11,7 +11,7 @@ const path = require('path');
 const fs = require('fs');
 const mongoose = require('mongoose');
 const { uploadFile, getPresignedUrl } = require('../services/s3Service');
-const { User, Product, Invoice, Quotation, Expense, Asset, Customer, Employee, Supplier, Order, Settings, Inquiry, Warehouse, InventoryTx, JournalEntry, Voucher, Salary, PurchaseInvoice, ReturnInvoice, Account, SubscriptionPayment, PropertyOwner, Property, Unit, Booking, GroupBlock, HotelService, PriceRule, MaintenanceTask, PropertyInvoice, LeaseContract, Lead, PrinterConfig, RestaurantOrder, PrintAgent, PrintJob, FlowerArrangement, FlowerDelivery, MeasurementProfile, TailoringOrder } = require('../models');
+const { User, Product, Invoice, Quotation, Expense, Asset, Customer, Employee, Supplier, Order, Settings, Inquiry, Warehouse, InventoryTx, JournalEntry, Voucher, Salary, PurchaseInvoice, ReturnInvoice, Account, SubscriptionPayment, PropertyOwner, Property, Unit, Booking, GroupBlock, HotelService, PriceRule, MaintenanceTask, PropertyInvoice, LeaseContract, Lead, CustomDomain, PrinterConfig, RestaurantOrder, PrintAgent, PrintJob, FlowerArrangement, FlowerDelivery, MeasurementProfile, TailoringOrder } = require('../models');
 
 const escpos = require('../utils/escpos');
 const ThermalPrinter = require('node-thermal-printer').printer;
@@ -44,13 +44,15 @@ const upload = multer({ storage: storage, limits: { fileSize: 100 * 1024 * 1024 
 // Mock in-memory DB fallback for serverless environments (if MongoDB is disconnected)
 const defaultMockDb = {
     users: [], products: [], invoices: [], quotations: [], expenses: [], assets: [],
-    customers: [], employees: [], suppliers: [], orders: [], settings: {},
-    warehouses: [], inventoryTxs: [], journalEntries: [], vouchers: [],
+    customers: [], employees: [], suppliers: [], orders: [], settings: {}, settingsTenant: {},
+    inquiries: [], warehouses: [], inventoryTxs: [], journalEntries: [], vouchers: [],
     salaries: [], purchaseInvoices: [], returnInvoices: [], accounts: [],
     subscriptionPayments: [], properties: [], units: [], bookings: [],
     hotelServices: [], priceRules: [],
     maintenanceTasks: [], propertyInvoices: [], leaseContracts: [],
     propertyOwners: [], leads: [],
+    printerConfigs: [], restaurantOrders: [], printAgents: [], printJobs: [],
+    flowerArrangements: [], flowerDeliveries: [],
     measurementProfiles: [], tailoringOrders: []
 };
 const mockDb = global.mockDb || defaultMockDb;
@@ -64,7 +66,7 @@ const { getJwtSecret, getSaasAdminKey, safeEqual, sanitizeSettings, sanitizeSett
 const authenticateToken = (req, res, next) => {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.split(' ')[1];
-    if (token == null) return res.sendStatus(401);
+    if (token == null) return res.status(401).json({ error: 'Access token required' });
     jwt.verify(token, getJwtSecret(), async (err, user) => {
         if (err) return res.status(401).json({ error: 'Session expired or invalid' });
 
@@ -84,10 +86,10 @@ const authenticateToken = (req, res, next) => {
             // Verify user still exists in this store (prevents deleted tenants/users from using active tokens)
             if (global.isMongoConnected) {
                 const userExists = await User.exists({ id: user.id, tenantId: user.tenantId });
-                if (!userExists) return res.sendStatus(401);
+                if (!userExists) return res.status(401).json({ error: 'Session expired or invalid' });
             } else {
                 const userExists = mockDb.users.some(u => u.id === user.id && (u.tenantId || 'default') === user.tenantId);
-                if (!userExists) return res.sendStatus(401);
+                if (!userExists) return res.status(401).json({ error: 'Session expired or invalid' });
             }
         } catch (e) {
             return res.status(500).json({ error: 'Authentication check failed' });
@@ -1551,7 +1553,7 @@ router.get('/api/transactions', authenticateToken, async (req, res) => {
         let invoices = [];
         let expenses = [];
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             invoices = await Invoice.find({ tenantId });
             expenses = await Expense.find({ tenantId });
         } else {
@@ -1600,7 +1602,7 @@ router.get('/api/transactions', authenticateToken, async (req, res) => {
 router.get('/api/accounts', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const accounts = await Account.find({ tenantId });
             res.json(accounts);
         } else {
@@ -1615,7 +1617,7 @@ router.get('/api/accounts', authenticateToken, async (req, res) => {
 router.post('/api/accounts', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const account = new Account({ ...req.body, tenantId });
             await account.save();
             res.json(account);
@@ -1632,7 +1634,7 @@ router.post('/api/accounts', authenticateToken, async (req, res) => {
 router.put('/api/accounts/:code', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const account = await Account.findOneAndUpdate({ code: req.params.code, tenantId }, req.body, { new: true });
             if (!account) return res.status(404).json({ error: 'Account not found' });
             res.json(account);
@@ -1650,7 +1652,7 @@ router.put('/api/accounts/:code', authenticateToken, async (req, res) => {
 router.delete('/api/accounts/:code', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const result = await Account.findOneAndDelete({ code: req.params.code, tenantId });
             if (!result) return res.status(404).json({ error: 'Account not found' });
             res.json({ message: 'Deleted' });
@@ -1669,7 +1671,7 @@ router.delete('/api/accounts/:code', authenticateToken, async (req, res) => {
 router.get('/api/journal', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const entries = await JournalEntry.find({ tenantId }).sort({ date: -1 });
             res.json(entries);
         } else {
@@ -1685,7 +1687,7 @@ router.post('/api/journal', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
         const entryId = `JE-${Date.now().toString().slice(-6)}`;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const entry = new JournalEntry({ ...req.body, entryId, tenantId });
             await entry.save();
             res.json(entry);
@@ -1703,7 +1705,7 @@ router.post('/api/journal', authenticateToken, async (req, res) => {
 router.get('/api/vouchers', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const vouchers = await Voucher.find({ tenantId }).sort({ date: -1 });
             res.json(vouchers);
         } else {
@@ -1731,7 +1733,7 @@ router.post('/api/vouchers', authenticateToken, async (req, res) => {
         };
         
         let savedVoucher;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             const voucher = new Voucher(voucherData);
             savedVoucher = await voucher.save();
         } else {
@@ -1753,7 +1755,7 @@ router.post('/api/vouchers', authenticateToken, async (req, res) => {
             tenantId
         };
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             await new JournalEntry(journalData).save();
         } else {
             mockDb.journalEntries.push(journalData);
@@ -1768,7 +1770,7 @@ router.post('/api/vouchers', authenticateToken, async (req, res) => {
 router.put('/api/vouchers/:id', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             await Voucher.updateOne({ voucherId: req.params.id, tenantId }, req.body);
             res.json({ success: true });
         } else {
@@ -1784,7 +1786,7 @@ router.put('/api/vouchers/:id', authenticateToken, async (req, res) => {
 router.delete('/api/vouchers/:id', authenticateToken, async (req, res) => {
     try {
         const tenantId = req.user.tenantId;
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             await Voucher.deleteOne({ voucherId: req.params.id, tenantId });
             res.json({ success: true });
         } else {
@@ -1989,6 +1991,43 @@ router.post('/api/customers', authenticateToken, async (req, res) => {
     }
 });
 
+router.put('/api/customers/:id', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const update = { ...req.body };
+        delete update._id;
+        delete update.tenantId;
+        if (global.isMongoConnected) {
+            const cust = await Customer.findOneAndUpdate({ id: req.params.id, tenantId }, update, { new: true });
+            if (!cust) return res.status(404).json({ error: 'Customer not found' });
+            res.json(cust);
+        } else {
+            const idx = mockDb.customers.findIndex(c => c.id === req.params.id && (c.tenantId || 'default') === tenantId);
+            if (idx === -1) return res.status(404).json({ error: 'Customer not found' });
+            mockDb.customers[idx] = { ...mockDb.customers[idx], ...update, tenantId };
+            res.json(mockDb.customers[idx]);
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.delete('/api/customers/:id', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const deleted = await Customer.findOneAndDelete({ id: req.params.id, tenantId });
+            if (!deleted) return res.status(404).json({ error: 'Customer not found' });
+            res.json({ success: true });
+        } else {
+            mockDb.customers = mockDb.customers.filter(c => !(c.id === req.params.id && (c.tenantId || 'default') === tenantId));
+            res.json({ success: true });
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
 router.post('/api/suppliers', authenticateToken, async (req, res) => {
     try {
         const tenantId = getTenantId(req);
@@ -2002,6 +2041,91 @@ router.post('/api/suppliers', authenticateToken, async (req, res) => {
             mockDb.suppliers.push(supp);
             res.json(supp);
         }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.put('/api/suppliers/:id', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const update = { ...req.body };
+        delete update._id;
+        delete update.tenantId;
+        if (global.isMongoConnected) {
+            const supp = await Supplier.findOneAndUpdate({ id: req.params.id, tenantId }, update, { new: true });
+            if (!supp) return res.status(404).json({ error: 'Supplier not found' });
+            res.json(supp);
+        } else {
+            const idx = mockDb.suppliers.findIndex(s => s.id === req.params.id && (s.tenantId || 'default') === tenantId);
+            if (idx === -1) return res.status(404).json({ error: 'Supplier not found' });
+            mockDb.suppliers[idx] = { ...mockDb.suppliers[idx], ...update, tenantId };
+            res.json(mockDb.suppliers[idx]);
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.delete('/api/suppliers/:id', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const deleted = await Supplier.findOneAndDelete({ id: req.params.id, tenantId });
+            if (!deleted) return res.status(404).json({ error: 'Supplier not found' });
+            res.json({ success: true });
+        } else {
+            mockDb.suppliers = mockDb.suppliers.filter(s => !(s.id === req.params.id && (s.tenantId || 'default') === tenantId));
+            res.json({ success: true });
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// WAREHOUSES
+router.get('/api/warehouses', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const list = await Warehouse.find({ tenantId });
+            res.json(list);
+        } else {
+            res.json((mockDb.warehouses || []).filter(w => (w.tenantId || 'default') === tenantId));
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/api/warehouses', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        const id = req.body.id || `W-${Date.now().toString().slice(-4)}`;
+        if (global.isMongoConnected) {
+            const wh = new Warehouse({ ...req.body, id, tenantId });
+            await wh.save();
+            res.status(201).json(wh);
+        } else {
+            const wh = { ...req.body, id, tenantId };
+            mockDb.warehouses = mockDb.warehouses || [];
+            mockDb.warehouses.push(wh);
+            res.status(201).json(wh);
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.delete('/api/warehouses/:id', authenticateToken, async (req, res) => {
+    try {
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            await Warehouse.findOneAndDelete({ id: req.params.id, tenantId });
+        } else {
+            mockDb.warehouses = (mockDb.warehouses || []).filter(w => !(w.id === req.params.id && (w.tenantId || 'default') === tenantId));
+        }
+        res.json({ success: true });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -2596,7 +2720,7 @@ router.get('/api/reports/trial-balance', authenticateToken, async (req, res) => 
         let accounts = [];
         let journals = [];
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             accounts = await Account.find({ tenantId }).lean();
             journals = await JournalEntry.find({ tenantId }).lean();
         } else {
@@ -2635,7 +2759,7 @@ router.get('/api/reports/balance-sheet', authenticateToken, async (req, res) => 
         let accounts = [];
         let journals = [];
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             accounts = await Account.find({ tenantId }).lean();
             journals = await JournalEntry.find({ tenantId }).lean();
         } else {
@@ -2687,7 +2811,7 @@ router.get('/api/reports/income-statement', authenticateToken, async (req, res) 
             dateFilter.date = { $gte: new Date(startDate), $lte: new Date(endDate) };
         }
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             accounts = await Account.find({ tenantId, type: { $in: ['Revenue', 'Expense'] } }).lean();
             journals = await JournalEntry.find(dateFilter).lean();
         } else {
@@ -2716,8 +2840,8 @@ router.get('/api/reports/income-statement', authenticateToken, async (req, res) 
         let revenues = Object.values(balances).filter(a => a.type === 'Revenue' && a.balance !== 0);
         let expenses = Object.values(balances).filter(a => a.type === 'Expense' && a.balance !== 0);
         
-        let cogs = expenses.filter(a => a.nameEN.toLowerCase().includes('cost of goods') || a.code === '5000');
-        let operatingExpenses = expenses.filter(a => !a.nameEN.toLowerCase().includes('cost of goods') && a.code !== '5000');
+        let cogs = expenses.filter(a => (a.nameEN || '').toLowerCase().includes('cost of goods') || a.code === '5000');
+        let operatingExpenses = expenses.filter(a => !(a.nameEN || '').toLowerCase().includes('cost of goods') && a.code !== '5000');
 
         let totalRevenue = revenues.reduce((sum, a) => sum + a.balance, 0);
         let totalCogs = cogs.reduce((sum, a) => sum + a.balance, 0);
@@ -2744,7 +2868,7 @@ router.get('/api/reports/cash-flow', authenticateToken, async (req, res) => {
             dateFilter.date = { $gte: new Date(startDate), $lte: new Date(endDate) };
         }
         
-        if (mongoose.connection.readyState === 1) {
+        if (global.isMongoConnected && mongoose.connection.readyState === 1) {
             accounts = await Account.find({ tenantId, type: 'Asset' }).lean(); // Cash and Bank are assets
             journals = await JournalEntry.find(dateFilter).lean();
         } else {
@@ -2758,7 +2882,7 @@ router.get('/api/reports/cash-flow', authenticateToken, async (req, res) => {
         }
 
         // Identify cash-equivalent accounts
-        const cashAccounts = accounts.filter(a => a.code === '1000' || a.code === '1010' || a.nameEN.toLowerCase().includes('cash') || a.nameEN.toLowerCase().includes('bank'));
+        const cashAccounts = accounts.filter(a => a.code === '1000' || a.code === '1010' || (a.nameEN || '').toLowerCase().includes('cash') || (a.nameEN || '').toLowerCase().includes('bank'));
         const cashAccountCodes = cashAccounts.map(a => a.code);
 
         let cashInflows = [];
@@ -5425,8 +5549,14 @@ router.post('/api/restaurant/orders/:id/print-kot', authenticateToken, async (re
 // Get all flower arrangements
 router.get('/api/freshFlowers/arrangements', authenticateToken, async (req, res) => {
     try {
-        const arrangements = await FlowerArrangement.find({ tenantId: req.tenantId }).sort({ createdAt: -1 });
-        res.json(arrangements);
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const arrangements = await FlowerArrangement.find({ tenantId }).sort({ createdAt: -1 });
+            res.json(arrangements);
+        } else {
+            const list = (mockDb.flowerArrangements || []).filter(a => (a.tenantId || 'default') === tenantId);
+            res.json(list);
+        }
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -5435,14 +5565,22 @@ router.get('/api/freshFlowers/arrangements', authenticateToken, async (req, res)
 // Create flower arrangement
 router.post('/api/freshFlowers/arrangements', authenticateToken, async (req, res) => {
     try {
+        const tenantId = getTenantId(req);
         const id = `ARR-${Date.now().toString().slice(-6)}`;
-        const newArrangement = new FlowerArrangement({
-            id,
-            tenantId: req.tenantId,
-            ...req.body
-        });
-        await newArrangement.save();
-        res.json({ message: 'Arrangement created', arrangement: newArrangement });
+        if (global.isMongoConnected) {
+            const newArrangement = new FlowerArrangement({
+                id,
+                tenantId,
+                ...req.body
+            });
+            await newArrangement.save();
+            res.json({ message: 'Arrangement created', arrangement: newArrangement });
+        } else {
+            const newArrangement = { id, tenantId, ...req.body, createdAt: new Date() };
+            mockDb.flowerArrangements = mockDb.flowerArrangements || [];
+            mockDb.flowerArrangements.unshift(newArrangement);
+            res.json({ message: 'Arrangement created', arrangement: newArrangement });
+        }
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -5451,8 +5589,14 @@ router.post('/api/freshFlowers/arrangements', authenticateToken, async (req, res
 // Get all flower deliveries
 router.get('/api/freshFlowers/deliveries', authenticateToken, async (req, res) => {
     try {
-        const deliveries = await FlowerDelivery.find({ tenantId: req.tenantId }).sort({ createdAt: -1 });
-        res.json(deliveries);
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const deliveries = await FlowerDelivery.find({ tenantId }).sort({ createdAt: -1 });
+            res.json(deliveries);
+        } else {
+            const list = (mockDb.flowerDeliveries || []).filter(d => (d.tenantId || 'default') === tenantId);
+            res.json(list);
+        }
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -5461,14 +5605,22 @@ router.get('/api/freshFlowers/deliveries', authenticateToken, async (req, res) =
 // Create flower delivery
 router.post('/api/freshFlowers/deliveries', authenticateToken, async (req, res) => {
     try {
+        const tenantId = getTenantId(req);
         const id = `DEL-${Date.now().toString().slice(-6)}`;
-        const newDelivery = new FlowerDelivery({
-            id,
-            tenantId: req.tenantId,
-            ...req.body
-        });
-        await newDelivery.save();
-        res.json({ message: 'Delivery created', delivery: newDelivery });
+        if (global.isMongoConnected) {
+            const newDelivery = new FlowerDelivery({
+                id,
+                tenantId,
+                ...req.body
+            });
+            await newDelivery.save();
+            res.json({ message: 'Delivery created', delivery: newDelivery });
+        } else {
+            const newDelivery = { id, tenantId, status: 'Pending', ...req.body, createdAt: new Date() };
+            mockDb.flowerDeliveries = mockDb.flowerDeliveries || [];
+            mockDb.flowerDeliveries.unshift(newDelivery);
+            res.json({ message: 'Delivery created', delivery: newDelivery });
+        }
     } catch (e) {
         res.status(500).json({ error: e.message });
     }
@@ -5477,12 +5629,21 @@ router.post('/api/freshFlowers/deliveries', authenticateToken, async (req, res) 
 // Update flower delivery status
 router.put('/api/freshFlowers/deliveries/:id/status', authenticateToken, async (req, res) => {
     try {
-        const delivery = await FlowerDelivery.findOne({ id: req.params.id, tenantId: req.tenantId });
-        if (!delivery) return res.status(404).json({ error: 'Delivery not found' });
-        
-        delivery.status = req.body.status;
-        await delivery.save();
-        res.json({ message: 'Delivery status updated', delivery });
+        const tenantId = getTenantId(req);
+        if (global.isMongoConnected) {
+            const delivery = await FlowerDelivery.findOne({ id: req.params.id, tenantId });
+            if (!delivery) return res.status(404).json({ error: 'Delivery not found' });
+            
+            delivery.status = req.body.status;
+            await delivery.save();
+            res.json({ message: 'Delivery status updated', delivery });
+        } else {
+            const list = mockDb.flowerDeliveries || [];
+            const delivery = list.find(d => d.id === req.params.id && (d.tenantId || 'default') === tenantId);
+            if (!delivery) return res.status(404).json({ error: 'Delivery not found' });
+            delivery.status = req.body.status;
+            res.json({ message: 'Delivery status updated', delivery });
+        }
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

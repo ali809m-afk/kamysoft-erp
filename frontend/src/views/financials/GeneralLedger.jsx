@@ -7,24 +7,28 @@ const GeneralLedger = ({ currentLanguage, formatCurrency, headers }) => {
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
+        let active = true;
         setLoading(true);
         Promise.all([
-            fetch('/api/accounts', { headers }).then(res => res.json()),
-            fetch('/api/journal', { headers }).then(res => res.json())
+            fetch('/api/accounts', { headers }).then(res => (res.ok ? res.json() : [])),
+            fetch('/api/journal', { headers }).then(res => (res.ok ? res.json() : []))
         ])
         .then(([accountsData, journalData]) => {
+            if (!active) return;
             const accs = Array.isArray(accountsData) ? accountsData : [];
             setAccounts(accs);
             setEntries(Array.isArray(journalData) ? journalData : []);
             if (accs.length > 0) {
-                setSelectedAccount(accs[0].code);
+                setSelectedAccount(prev => prev || accs[0].code);
             }
-            setLoading(false);
         })
         .catch(err => {
             console.error(err);
-            setLoading(false);
+        })
+        .finally(() => {
+            if (active) setLoading(false);
         });
+        return () => { active = false; };
     }, [headers]);
 
     const getLedgerLines = () => {

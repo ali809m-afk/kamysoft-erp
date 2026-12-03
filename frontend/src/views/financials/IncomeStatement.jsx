@@ -13,13 +13,17 @@ const IncomeStatement = ({ currentLanguage, formatCurrency, headers }) => {
             url += `?startDate=${startDate}&endDate=${endDate}`;
         }
         fetch(url, { headers })
-            .then(res => res.json())
+            .then(res => {
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return res.json();
+            })
             .then(resData => {
-                setData(resData);
-                setLoading(false);
+                if (resData && !resData.error) setData(resData);
             })
             .catch(err => {
                 console.error(err);
+            })
+            .finally(() => {
                 setLoading(false);
             });
     };

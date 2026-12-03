@@ -25,9 +25,11 @@ const StorefrontSettings = ({ settings, setSettings, handleSaveSettings, current
     };
 
     const handleSave = () => {
-        setSettings(prev => ({ ...prev, storefront: storefrontConfig }));
-        // Give the state a tiny moment to update before triggering save API
-        setTimeout(() => handleSaveSettings(), 100);
+        const updatedSettings = { ...settings, storefront: storefrontConfig };
+        setSettings(updatedSettings);
+        if (handleSaveSettings) {
+            handleSaveSettings(updatedSettings);
+        }
     };
 
     return (

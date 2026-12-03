@@ -1,5 +1,4 @@
 import js from "@eslint/js";
-import reactPlugin from "eslint-plugin-react";
 import globals from "globals";
 
 export default [
@@ -16,12 +15,8 @@ export default [
                 ...globals.browser
             }
         },
-        plugins: {
-            react: reactPlugin
-        },
         rules: {
-            "no-undef": "error",
-            "react/prop-types": "off"
+            "no-undef": "error"
         }
     }
 ];

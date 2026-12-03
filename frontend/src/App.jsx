@@ -1,5 +1,5 @@
 import html2pdf from 'html2pdf.js';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import ForgotPassword from './ForgotPassword';
 import ResetPassword from './ResetPassword';
 import LandingPage from './LandingPage';
@@ -152,9 +152,14 @@ window.fetch = function (url, options = {}) {
         }
         
         if (options.headers instanceof Headers) {
-            options.headers.set('x-tenant-id', tenant);
+            if (!options.headers.has('x-tenant-id')) {
+                options.headers.set('x-tenant-id', tenant);
+            }
         } else {
-            options.headers['x-tenant-id'] = tenant;
+            const hasTenantHeader = Object.keys(options.headers).some(k => k.toLowerCase() === 'x-tenant-id');
+            if (!hasTenantHeader) {
+                options.headers['x-tenant-id'] = tenant;
+            }
         }
     }
     
@@ -756,7 +761,15 @@ export default function App() {
 
     // Auth States
     const [token, setToken] = useState(localStorage.getItem('token') || '');
-    const [user, setUser] = useState(JSON.parse(localStorage.getItem('user')) || null);
+    const [user, setUser] = useState(() => {
+        try {
+            const raw = localStorage.getItem('user');
+            return raw ? JSON.parse(raw) : null;
+        } catch {
+            localStorage.removeItem('user');
+            return null;
+        }
+    });
     const [loginUsername, setLoginUsername] = useState('');
     const [loginPassword, setLoginPassword] = useState('');
     const [authError, setAuthError] = useState('');
@@ -865,39 +878,6 @@ export default function App() {
         window.location.pathname.startsWith('/saas-admin/') ||
         (routeMode === 'marketing' && (window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/')));
 
-    useEffect(() => {
-        if (!token || isSaasAdminPath || routeMode === 'marketing') return;
-        
-        // Fetch settings
-        fetch('/api/settings', { headers: { 'Authorization': `Bearer ${token}` } })
-            .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => {
-                setSettings(data);
-                if (data.activeTheme) {
-                    applyTheme(data.activeTheme, data.themeConfig);
-                }
-            })
-            .catch(() => console.log("Using default fallback settings"));
-
-        // Fetch products
-        fetch('/api/products', { headers: { 'Authorization': `Bearer ${token}` } })
-            .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setProducts(data))
-            .catch(() => console.log("Failed to fetch products"));
-
-        // Fetch invoices
-        fetch('/api/invoices', { headers: { 'Authorization': `Bearer ${token}` } })
-            .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setInvoices(data.filter((v,i,a)=>a.findIndex(t=>t.id===v.id)===i)))
-            .catch(() => console.log("Failed to fetch invoices"));
-
-        // Fetch customers
-        fetch('/api/customers', { headers: { 'Authorization': `Bearer ${token}` } })
-            .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setCustomers(data))
-            .catch(() => console.log("Failed to fetch customers"));
-    }, [token]);
-
     // Modal Triggers
     const [activeInvoice, setActiveInvoice] = useState(null);
     const [invoiceFormat, setInvoiceFormat] = useState('thermal');
@@ -948,7 +928,10 @@ export default function App() {
     // ----------------------------------------------------
     // LOAD STATE FROM EXPRESS API OR FALLBACK MOCKS
     // ----------------------------------------------------
-    const headers = token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' };
+    const headers = useMemo(
+        () => (token ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' } : { 'Content-Type': 'application/json' }),
+        [token]
+    );
 
     useEffect(() => {
         if (!token || isSaasAdminPath || routeMode === 'marketing') return;
@@ -956,42 +939,48 @@ export default function App() {
         // Fetch settings
         fetch('/api/settings', { headers: { 'Authorization': `Bearer ${token}` } })
             .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => { setSettings(data); if (data && data.zatcaConn) setZatcaConn(prev => ({ ...prev, ...data.zatcaConn })); })
+            .then(data => {
+                setSettings(data);
+                if (data && data.activeTheme) {
+                    applyTheme(data.activeTheme, data.themeConfig);
+                }
+                if (data && data.zatcaConn) setZatcaConn(prev => ({ ...prev, ...data.zatcaConn }));
+            })
             .catch(() => console.log("Using default fallback settings"));
 
         // Fetch products
         fetch('/api/products', { headers: { 'Authorization': `Bearer ${token}` } })
             .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setProducts(data))
+            .then(data => { if (Array.isArray(data)) setProducts(data); })
             .catch(() => console.log("Failed to fetch products"));
 
         // Fetch invoices
         fetch('/api/invoices', { headers: { 'Authorization': `Bearer ${token}` } })
             .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setInvoices(data.filter((v,i,a)=>a.findIndex(t=>t.id===v.id)===i)))
+            .then(data => { if (Array.isArray(data)) setInvoices(data.filter((v,i,a)=>a.findIndex(t=>t.id===v.id)===i)); })
             .catch(() => console.log("Failed to fetch invoices"));
 
         // Fetch expenses
         fetch('/api/expenses', { headers })
             .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setExpenses(data))
+            .then(data => { if (Array.isArray(data)) setExpenses(data); })
             .catch(() => console.log("Failed to fetch expenses"));
 
         // Fetch assets
         fetch('/api/assets', { headers })
             .then(res => { if (!res.ok) throw new Error(); return res.json(); })
-            .then(data => setAssets(data))
+            .then(data => { if (Array.isArray(data)) setAssets(data); })
             .catch(() => console.log("Failed to fetch assets"));
 
         // Fetch CRM lists
-        fetch('/api/customers', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => setCustomers(data)).catch(() => {});
-        fetch('/api/employees', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => setEmployees(data)).catch(() => {});
-        fetch('/api/suppliers', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => setSuppliers(data)).catch(() => {});
-        fetch('/api/orders', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => setOrders(data)).catch(() => {});
+        fetch('/api/customers', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setCustomers(data); }).catch(() => {});
+        fetch('/api/employees', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setEmployees(data); }).catch(() => {});
+        fetch('/api/suppliers', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setSuppliers(data); }).catch(() => {});
+        fetch('/api/orders', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setOrders(data); }).catch(() => {});
         fetch('/api/users', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setUsersList(data); }).catch(() => {});
-        fetch('/api/quotations', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => setQuotations(data.filter((v,i,a)=>a.findIndex(t=>t.id===v.id)===i))).catch(() => {});
+        fetch('/api/quotations', { headers }).then(res => { if (!res.ok) throw new Error(); return res.json(); }).then(data => { if (Array.isArray(data)) setQuotations(data.filter((v,i,a)=>a.findIndex(t=>t.id===v.id)===i)); }).catch(() => {});
         fetch('/api/printers', { headers }).then(res => res.ok ? res.json() : []).then(list => setHasJuicePrinter(Array.isArray(list) && list.some(p => p.station === 'juice'))).catch(() => {});
-    }, [token]);
+    }, [token, headers, isSaasAdminPath, routeMode]);
 
     // Apply configurations on load
     useEffect(() => {
@@ -2340,7 +2329,13 @@ const handleB2BSubmit = () => {
 
     // Check if Tenant Portal is requested via URL path
     if (window.location.pathname === '/portal' || window.location.pathname.startsWith('/portal/')) {
-        return <TenantPortal />;
+        return (
+            <TenantWebPortal
+                tenantId={tenantId || 'default'}
+                currentLanguage={currentLanguage}
+                setLanguage={setCurrentLanguage}
+            />
+        );
     }
 
     // Render Marketing Landing Page
@@ -2574,7 +2569,27 @@ const handleB2BSubmit = () => {
         );
     }
 
-    const props = { generateZatcaQR, handleHoldTable, handleFireToKitchen, hasJuicePrinter, setHasJuicePrinter, zatcaConnected,loadCartFromOrder, handleB2BAddItem, setHostname, products, settings, activeCoupon, manualDiscount, setManualDiscount, getCartDiscount, handleLaunchApp, simulatedDomain, setQuotations, setAuthError, handleB2BItemChange, loginUsername, calculateAssetValues, handleDeleteExpense, handleSaveQuotation, handleB2BRemoveItem, simulatedTenant, setReportSubTab, handleRefundInvoice, handleRegisterSuccess, setServiceDuration, activeCustomer, setLoginPassword, setMobileMenuOpen, setZatcaConsole, zatcaSelectInvoice, setShowAssetModal, invoices, setUser, setTableNum, quotations, quotationForm, currentLanguage, showAssetQrModal, posFilter, setToken, setInvoiceSource, showCustomerModal, salesStartDate, usersList, setSplitCard, activeTab, downloadXml, setActiveInvoice, setActiveAssetForQr, setCustForm, couponInput, setInvoiceFormat, splitCash, setShowOrderModal, setPosFilter, setSalesEndDate, setShowAssetQrModal, showOrderModal, applyCoupon, handleSaveOrder, setZatcaConn, zatcaConsole, setQuotationForm, setOrderForm, handleSaveQuotationFromCart, setShowCustomerModal, handleDeleteOrder, setSimulatedDomain, setShowExpenseModal, setB2bForm, expenses, isReportingZatca, showQuotationModal, setCurrentLanguage, reportSubTab, handleSaveUser, setProducts, orders, handleSaveAsset, setSalesSearch, setEmployees, handleB2BSubmit, customers, setExpForm, orderForm, setCustomers, serviceDuration, assets, showUserModal, getBaseDomain, activeQuotation, updateCartQty, setActiveCustomer, simulateZATCAReporting, setZatcaSelectInvoice, user, setSuppliers, handleLogin, handleSaveCustomer, invoiceFormat, setCart, setPosSearch, activeAssetForQr, hostname, setActiveQuotation, custForm, splitCard, suppliers, addToCart, authError, zatcaConn, setOrders, setLoginUsername, handleDeleteCustomer, setActiveTab, handleSaveExpense, handleDeleteQuotation, setTheme, userForm, expForm, salesSearch, setSplitCash, setSalesStartDate, salesEndDate, invoiceSource, b2bForm, isAllowedTab, triggerZatcaPortalClearance, setSimulatedTenant, setShowQuotationModal, setPaymentMethod, setExpenses, setShowQuotationCrudModal, setShowInvoiceModal, processCheckout, setUsersList, setIsReportingZatca, posSearch, showInvoiceModal, setAssetForm, getPaymentMethodLabel, formatCurrency, handleLogout, setInvoices, tableNum, setSettings, cart, setActiveCoupon, mobileMenuOpen, paymentMethod, assetForm, showExpenseModal, token, employees, setShowUserModal, showAssetModal, setUserForm, loginPassword, handleDeleteUser, theme, setCouponInput, setAssets, activeInvoice, showQuotationCrudModal, translations, headers, units, setUnits };
+    const handleSaveSettings = (overrideSettings) => {
+        const payload = overrideSettings || settings;
+        return fetch('/api/settings', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload)
+        })
+        .then(res => {
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            return res.json();
+        })
+        .then(data => {
+            if (data && !data.error) setSettings(data);
+            alert(currentLanguage === 'ar' ? 'تم حفظ الإعدادات بنجاح' : 'Settings saved successfully');
+        })
+        .catch(err => {
+            alert((currentLanguage === 'ar' ? 'فشل حفظ الإعدادات: ' : 'Failed to save settings: ') + err.message);
+        });
+    };
+
+    const props = { handleSaveSettings, generateZatcaQR, handleHoldTable, handleFireToKitchen, hasJuicePrinter, setHasJuicePrinter, zatcaConnected,loadCartFromOrder, handleB2BAddItem, setHostname, products, settings, activeCoupon, manualDiscount, setManualDiscount, getCartDiscount, handleLaunchApp, simulatedDomain, setQuotations, setAuthError, handleB2BItemChange, loginUsername, calculateAssetValues, handleDeleteExpense, handleSaveQuotation, handleB2BRemoveItem, simulatedTenant, setReportSubTab, handleRefundInvoice, handleRegisterSuccess, setServiceDuration, activeCustomer, setLoginPassword, setMobileMenuOpen, setZatcaConsole, zatcaSelectInvoice, setShowAssetModal, invoices, setUser, setTableNum, quotations, quotationForm, currentLanguage, showAssetQrModal, posFilter, setToken, setInvoiceSource, showCustomerModal, salesStartDate, usersList, setSplitCard, activeTab, downloadXml, setActiveInvoice, setActiveAssetForQr, setCustForm, couponInput, setInvoiceFormat, splitCash, setShowOrderModal, setPosFilter, setSalesEndDate, setShowAssetQrModal, showOrderModal, applyCoupon, handleSaveOrder, setZatcaConn, zatcaConsole, setQuotationForm, setOrderForm, handleSaveQuotationFromCart, setShowCustomerModal, handleDeleteOrder, setSimulatedDomain, setShowExpenseModal, setB2bForm, expenses, isReportingZatca, showQuotationModal, setCurrentLanguage, reportSubTab, handleSaveUser, setProducts, orders, handleSaveAsset, setSalesSearch, setEmployees, handleB2BSubmit, customers, setExpForm, orderForm, setCustomers, serviceDuration, assets, showUserModal, getBaseDomain, activeQuotation, updateCartQty, setActiveCustomer, simulateZATCAReporting, setZatcaSelectInvoice, user, setSuppliers, handleLogin, handleSaveCustomer, invoiceFormat, setCart, setPosSearch, activeAssetForQr, hostname, setActiveQuotation, custForm, splitCard, suppliers, addToCart, authError, zatcaConn, setOrders, setLoginUsername, handleDeleteCustomer, setActiveTab, handleSaveExpense, handleDeleteQuotation, setTheme, userForm, expForm, salesSearch, setSplitCash, setSalesStartDate, salesEndDate, invoiceSource, b2bForm, isAllowedTab, triggerZatcaPortalClearance, setSimulatedTenant, setShowQuotationModal, setPaymentMethod, setExpenses, setShowQuotationCrudModal, setShowInvoiceModal, processCheckout, setUsersList, setIsReportingZatca, posSearch, showInvoiceModal, setAssetForm, getPaymentMethodLabel, formatCurrency, handleLogout, setInvoices, tableNum, setSettings, cart, setActiveCoupon, mobileMenuOpen, paymentMethod, assetForm, showExpenseModal, token, employees, setShowUserModal, showAssetModal, setUserForm, loginPassword, handleDeleteUser, theme, setCouponInput, setAssets, activeInvoice, showQuotationCrudModal, translations, headers, units, setUnits };
 
     const b2bProductOptions = products.map(p => (
         <option key={p.id} value={p.id}>{currentLanguage === 'ar' ? p.nameAR : p.nameEN}</option>

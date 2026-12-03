@@ -10,19 +10,21 @@ const JournalEntries = ({ currentLanguage, translations, formatCurrency, headers
     const loadData = () => {
         setLoading(true);
         Promise.all([
-            fetch('/api/journal', { headers }).then(res => res.json()),
-            fetch('/api/accounts', { headers }).then(res => res.json())
+            fetch('/api/journal', { headers }).then(res => (res.ok ? res.json() : [])),
+            fetch('/api/accounts', { headers }).then(res => (res.ok ? res.json() : []))
         ])
         .then(([journalData, accountsData]) => {
+            const safeAccounts = Array.isArray(accountsData) ? accountsData : [];
             setEntries(Array.isArray(journalData) ? journalData : []);
-            setAccounts(Array.isArray(accountsData) ? accountsData : []);
-            if (accountsData.length > 0 && !form.account) {
-                setForm(f => ({ ...f, account: accountsData[0].code }));
+            setAccounts(safeAccounts);
+            if (safeAccounts.length > 0 && !form.account) {
+                setForm(f => ({ ...f, account: safeAccounts[0].code }));
             }
-            setLoading(false);
         })
         .catch(err => {
             console.error(err);
+        })
+        .finally(() => {
             setLoading(false);
         });
     };

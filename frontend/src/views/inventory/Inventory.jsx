@@ -86,6 +86,18 @@ const Inventory = (props) => {
         setCategories(categories.filter(c => c.id !== id));
     };
 
+    const handleSaveUnit = (e) => {
+        e.preventDefault();
+        const item = { ...unitForm, id: unitForm.id || Date.now().toString() };
+        if (unitForm.id) {
+            setUnits(units.map(u => (u.id == item.id ? item : u)));
+        } else {
+            setUnits([...units, item]);
+        }
+        setShowUnitModal(false);
+        setUnitForm({ id: '', nameAR: '', nameEN: '' });
+    };
+
     const renderProductsTable = (filteredProducts, title) => (
         <div className="glass-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '10px' }}>

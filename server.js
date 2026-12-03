@@ -143,6 +143,26 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 global.isMongoConnected = false;
 const MONGO_URI = process.env.MONGO_URI;
 
+mongoose.connection.on('connected', () => {
+    global.isMongoConnected = true;
+});
+mongoose.connection.on('reconnected', () => {
+    console.log('MongoDB reconnected.');
+    global.isMongoConnected = true;
+});
+mongoose.connection.on('disconnected', () => {
+    if (global.isMongoConnected) {
+        console.warn('MongoDB disconnected. Falling back to in-memory mode until reconnected.');
+    }
+    global.isMongoConnected = false;
+});
+mongoose.connection.on('error', (err) => {
+    console.warn(`MongoDB connection error: ${err.message}`);
+    if (mongoose.connection.readyState !== 1) {
+        global.isMongoConnected = false;
+    }
+});
+
 if (MONGO_URI) {
     // Keep retrying: a single attempt at start-up left the server in in-memory mode for
     // good whenever MongoDB was not ready yet (e.g. right after a deploy), so stores,
@@ -182,11 +202,8 @@ const mockDb = {
     subscriptionPayments: [],
     accounts: [],
     journalEntries: [],
-    expenses: [],
-    assets: [],
-    suppliers: [],
-    quotations: [],
-    orders: [],
+    flowerArrangements: [],
+    flowerDeliveries: [],
     settingsTenant: {},
     // Demo logins only exist when SEED_DEMO_USERS=true (local demos / desktop first run)
     users: SEED_DEMO_USERS
@@ -560,18 +577,6 @@ function generateZATCAXML(invoice, settings) {
 
 // AUTHENTICATION
 const defaultProductsBySector = {
-    restaurant: [
-        { nameEN: 'Grilled Chicken Meal', nameAR: 'وجبة دجاج شواية', price: 25, cost: 12, stock: 50, category: 'Main Course', emoji: '🍗', barcode: '828100100010' },
-        { nameEN: 'Beef Burger Combo', nameAR: 'وجبة برجر لحم', price: 35, cost: 18, stock: 30, category: 'Fast Food', emoji: '🍔', barcode: '828100100011' },
-        { nameEN: 'Margherita Pizza', nameAR: 'بيتزا مارغريتا', price: 40, cost: 15, stock: 20, category: 'Pizza', emoji: '🍕', barcode: '828100100012' },
-        { nameEN: 'Caesar Salad', nameAR: 'سلطة سيزر', price: 20, cost: 8, stock: 25, category: 'Appetizers', emoji: '🥗', barcode: '828100100013' },
-        { nameEN: 'Fresh Orange Juice', nameAR: 'عصير برتقال طازج', price: 15, cost: 5, stock: 40, category: 'Beverages', emoji: '🥤', barcode: '828100100014' },
-        { nameEN: 'Kunafa with Cream', nameAR: 'كنافة بالقشطة', price: 22, cost: 10, stock: 15, category: 'Desserts', emoji: '🍮', barcode: '828100100015' },
-        { nameEN: 'Chicken Shawarma Wrap', nameAR: 'ساندوتش شاورما دجاج', price: 12, cost: 6, stock: 60, category: 'Fast Food', emoji: '🌯', barcode: '828100100016' },
-        { nameEN: 'Pepperoni Pizza', nameAR: 'بيتزا بيبيروني', price: 45, cost: 18, stock: 25, category: 'Pizza', emoji: '🍕', barcode: '828100100017' },
-        { nameEN: 'Lamb Kabsa', nameAR: 'كبسة لحم', price: 55, cost: 25, stock: 35, category: 'Main Course', emoji: '🍛', barcode: '828100100018' },
-        { nameEN: 'Arabic Coffee Pot', nameAR: 'دلة قهوة عربية', price: 30, cost: 12, stock: 50, category: 'Beverages', emoji: '☕', barcode: '828100100019' }
-    ],
     appliances: [
         { nameEN: 'Smart Split AC 18000 BTU', nameAR: 'مكيف سبليت ذكي 18000 وحدة', price: 2400, cost: 1700, stock: 10, category: 'appliances', emoji: '❄️', barcode: '728100100010' },
         { nameEN: 'Double Door Refrigerator 450L', nameAR: 'ثلاجة دولابي 450 لتر', price: 3500, cost: 2600, stock: 5, category: 'appliances', emoji: '🎛️', barcode: '728100100011' },
