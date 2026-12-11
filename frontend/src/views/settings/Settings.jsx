@@ -11,6 +11,9 @@ const Settings = (props) => {
     const [activeSettingsTab, setActiveSettingsTab] = useState('general');
     const [showUnitModal, setShowUnitModal] = useState(false);
     const [unitForm, setUnitForm] = useState({ id: '', nameAR: '', nameEN: '' });
+    // ZATCA registration (OTP is single use, so it is not saved with the settings)
+    const [zatcaOtp, setZatcaOtp] = useState('');
+    const [zatcaOnboard, setZatcaOnboard] = useState({ busy: false, error: '', message: '', steps: [] });
 
     const tabs = [
         { id: 'general', label: translations[currentLanguage].generalSettings, icon: 'ri-settings-4-line', color: 'var(--accent-purple)' },
@@ -425,13 +428,14 @@ const Settings = (props) => {
                                 headers: props.headers,
                                 body: JSON.stringify(updatedSettings)
                             })
-                            .then(r => r.json())
+                            .then(r => r.json().then(saved => { if (!r.ok) throw new Error(saved.error || 'HTTP ' + r.status); return saved; }))
                             .then(saved => {
                                 setSettings(saved);
-                                alert(currentLanguage === 'ar' ? 'تم حفظ إعدادات خادم الزكاة بنجاح' : 'ZATCA Server settings saved successfully');
+                                if (saved && saved.zatcaConn) setZatcaConn(prev => ({ ...prev, ...saved.zatcaConn }));
+                                alert(currentLanguage === 'ar' ? 'تم حفظ إعدادات هيئة الزكاة' : 'ZATCA settings saved');
                             })
-                            .catch(() => {
-                                alert(currentLanguage === 'ar' ? 'تم حفظ إعدادات خادم الزكاة محلياً' : 'ZATCA Server settings saved locally');
+                            .catch((err) => {
+                                alert((currentLanguage === 'ar' ? 'لم يتم الحفظ: ' : 'Not saved: ') + err.message);
                             });
                         }}>
                             <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '15px' }}>
@@ -496,92 +500,119 @@ const Settings = (props) => {
                                 </div>
                             </div>
 
-                            {(zatcaConn?.mode || 'connected') === 'connected' && (<>
+                            {(zatcaConn?.mode || 'connected') === 'connected' && (() => {
+                                const isAr = currentLanguage === 'ar';
+                                const env = zatcaConn?.env || 'sandbox';
+                                // Only a real ZATCA registration records onboardedAt; older fake "CONNECTED" states do not count
+                                const registered = zatcaConn?.status === 'CONNECTED' && !!zatcaConn?.onboardedAt;
+                                const envLabels = {
+                                    sandbox: isAr ? 'بيئة المطورين (تجريبية)' : 'Developer sandbox (testing)',
+                                    simulation: isAr ? 'بيئة المحاكاة' : 'Simulation',
+                                    production: isAr ? 'البيئة الفعلية (الإنتاج)' : 'Production (live)'
+                                };
+                                const endpoints = {
+                                    sandbox: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal',
+                                    simulation: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/simulation',
+                                    production: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/core'
+                                };
+                                const fmt = (d) => { try { return d ? new Date(d).toLocaleDateString(isAr ? 'ar-SA' : 'en-GB') : '—'; } catch { return d; } };
+                                const register = async () => {
+                                    if (!/^\d{6}$/.test(String(zatcaOtp).trim())) {
+                                        setZatcaOnboard({ busy: false, error: isAr ? 'أدخل رمز OTP المكوّن من 6 أرقام.' : 'Enter the 6-digit OTP.', steps: [] });
+                                        return;
+                                    }
+                                    setZatcaOnboard({ busy: true, error: '', steps: [] });
+                                    try {
+                                        const res = await fetch('/api/zatca/onboard', {
+                                            method: 'POST',
+                                            headers: props.headers,
+                                            body: JSON.stringify({ otp: String(zatcaOtp).trim(), env, deviceSerial: zatcaConn?.deviceSerial })
+                                        });
+                                        const data = await res.json().catch(() => ({}));
+                                        if (res.ok) {
+                                            setZatcaConn(prev => ({ ...prev, ...data.zatcaConn }));
+                                            setZatcaOtp('');
+                                            setZatcaOnboard({ busy: false, error: '', steps: data.steps || [], message: data.message });
+                                        } else {
+                                            setZatcaOnboard({ busy: false, error: data.error || `HTTP ${res.status}`, steps: data.steps || [] });
+                                        }
+                                    } catch (e) {
+                                        setZatcaOnboard({ busy: false, error: e.message, steps: [] });
+                                    }
+                                };
+                                return (<>
                             <div className="form-group">
                                 <label>{translations[currentLanguage].zatcaEnv || 'ZATCA Environment'}</label>
-                                <select className="form-control" value={zatcaConn?.env || 'sandbox'} onChange={e => {
-                                    const env = e.target.value;
-                                    let endpoint = zatcaConn?.endpoint || '';
-                                    if (env === 'sandbox') endpoint = 'https://developer-core.zatca.gov.sa/e-invoicing/developer-portal/invoices';
-                                    if (env === 'simulation') endpoint = 'https://gw-fatoora.zatca.gov.sa/e-invoicing/simulation/invoices';
-                                    if (env === 'production') endpoint = 'https://gw-fatoora.zatca.gov.sa/e-invoicing/core/invoices';
-                                    setZatcaConn({ ...zatcaConn, env, endpoint });
-                                }}>
-                                    <option value="sandbox">Sandbox / بيئة التطوير (فاتورة)</option>
-                                    <option value="simulation">Simulation / بيئة المحاكاة للإنتاج</option>
-                                    <option value="production">Production / البيئة الفعلية للإنتاج</option>
+                                <select className="form-control" value={env} onChange={e => setZatcaConn({ ...zatcaConn, env: e.target.value })}>
+                                    <option value="sandbox">{envLabels.sandbox}</option>
+                                    <option value="simulation">{envLabels.simulation}</option>
+                                    <option value="production">{envLabels.production}</option>
                                 </select>
+                                <small style={{ color: 'var(--text-secondary)', direction: 'ltr', display: 'block', marginTop: '4px' }}>{endpoints[env]}</small>
                             </div>
+
+                            {/* Registration status: only real ZATCA onboarding sets it */}
+                            <div style={{ padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '15px', border: `1px solid ${registered ? 'var(--accent-success)' : 'var(--glass-border)'}`, background: 'rgba(255,255,255,0.02)' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                    <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{translations[currentLanguage].zatcaStatusLabel || 'Connection Status'}:</span>
+                                    <span className={`badge ${registered ? 'green' : 'danger'}`}>
+                                        {registered
+                                            ? (isAr ? `مسجّل لدى الهيئة (${envLabels[zatcaConn?.env] || zatcaConn?.env})` : `Registered with ZATCA (${envLabels[zatcaConn?.env] || zatcaConn?.env})`)
+                                            : (isAr ? 'غير مسجّل' : 'Not registered')}
+                                    </span>
+                                </div>
+                                {registered && (
+                                    <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '8px', display: 'grid', gap: '2px' }}>
+                                        <div>{isAr ? 'تاريخ التسجيل' : 'Registered on'}: {fmt(zatcaConn?.onboardedAt)}</div>
+                                        <div>{isAr ? 'انتهاء الشهادة' : 'Certificate expires'}: {fmt(zatcaConn?.certExpiresAt)}</div>
+                                        <div style={{ direction: 'ltr', textAlign: 'start' }}>{isAr ? 'رقم الجهاز' : 'Device serial'}: {zatcaConn?.deviceSerial}</div>
+                                    </div>
+                                )}
+                                {!registered && zatcaConn?.lastError && (
+                                    <div style={{ fontSize: '12px', color: 'var(--accent-warning, #f59e0b)', marginTop: '8px' }}>{zatcaConn.lastError}</div>
+                                )}
+                            </div>
+
                             <div className="form-group">
-                                <label>{translations[currentLanguage].zatcaEndpoint || 'ZATCA Endpoint'}</label>
-                                <input type="text" className="form-control" value={zatcaConn?.endpoint || ''} onChange={e => setZatcaConn({ ...zatcaConn, endpoint: e.target.value })} />
-                            </div>
-                            <div className="form-row" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                                <div className="form-group">
-                                    <label>{translations[currentLanguage].zatcaClientId || 'Client ID'}</label>
-                                    <input type="text" className="form-control" value={zatcaConn?.clientId || ''} onChange={e => setZatcaConn({ ...zatcaConn, clientId: e.target.value })} />
-                                </div>
-                                <div className="form-group">
-                                    <label>{translations[currentLanguage].zatcaClientSecret || 'Client Secret'}</label>
-                                    <input type="password" className="form-control" value={zatcaConn?.clientSecret || ''} onChange={e => setZatcaConn({ ...zatcaConn, clientSecret: e.target.value })} />
-                                </div>
+                                <label>{isAr ? 'رمز التفعيل (OTP)' : 'OTP from the Fatoora portal'}</label>
+                                <input type="text" inputMode="numeric" maxLength={6} className="form-control" placeholder={env === 'sandbox' ? '123345' : '______'} value={zatcaOtp} onChange={e => setZatcaOtp(e.target.value.replace(/\D/g, ''))} />
+                                <small style={{ color: 'var(--text-secondary)', display: 'block', marginTop: '4px' }}>
+                                    {env === 'sandbox'
+                                        ? (isAr ? 'في بيئة المطورين رمز OTP هو 123345.' : 'For the developer sandbox the OTP is 123345.')
+                                        : (isAr ? 'من بوابة فاتورة (fatoora.zatca.gov.sa) ← تسجيل وحدة/جهاز جديد. صالح لمدة ساعة.' : 'Get it on fatoora.zatca.gov.sa > Onboard new solution unit/device. It is valid for 1 hour.')}
+                                </small>
                             </div>
                             <div className="form-group">
                                 <label>{translations[currentLanguage].zatcaDeviceSerial || 'Device Serial'}</label>
-                                <input type="text" className="form-control" value={zatcaConn?.deviceSerial || ''} onChange={e => setZatcaConn({ ...zatcaConn, deviceSerial: e.target.value })} />
+                                <input type="text" className="form-control" style={{ direction: 'ltr' }} placeholder={isAr ? 'يُنشأ تلقائياً' : 'Created automatically'} value={zatcaConn?.deviceSerial || ''} onChange={e => setZatcaConn({ ...zatcaConn, deviceSerial: e.target.value })} />
                             </div>
-                            <div className="form-group">
-                                <label>{currentLanguage === 'ar' ? 'رمز التفعيل (OTP)' : 'ZATCA OTP (Fatoora Portal)'}</label>
-                                <input type="text" className="form-control" placeholder="123456" value={zatcaConn?.otp || ''} onChange={e => setZatcaConn({ ...zatcaConn, otp: e.target.value })} />
-                            </div>
+                            <button type="button" className="btn btn-secondary" style={{ width: '100%', marginBottom: '12px' }} disabled={zatcaOnboard.busy} onClick={register}>
+                                <i className={zatcaOnboard.busy ? 'ri-loader-4-line' : 'ri-shield-check-line'} style={{ marginInlineEnd: '6px' }}></i>
+                                {zatcaOnboard.busy
+                                    ? (isAr ? 'جارٍ التسجيل لدى الهيئة...' : 'Registering with ZATCA...')
+                                    : registered
+                                        ? (isAr ? 'إعادة التسجيل لدى الهيئة' : 'Register again with ZATCA')
+                                        : (isAr ? 'التسجيل لدى هيئة الزكاة' : 'Register with ZATCA')}
+                            </button>
+                            {(zatcaOnboard.error || zatcaOnboard.message || zatcaOnboard.steps.length > 0) && (
+                                <div role="status" style={{ fontSize: '12px', marginBottom: '15px', padding: '10px', borderRadius: 'var(--radius-sm)', background: 'rgba(255,255,255,0.03)' }}>
+                                    {zatcaOnboard.steps.map((s, i) => (
+                                        <div key={i} style={{ color: s.ok ? 'var(--accent-success)' : 'var(--accent-danger, #ef4444)' }}>
+                                            <i className={s.ok ? 'ri-check-line' : 'ri-close-line'}></i> {s.step}: <span style={{ color: 'var(--text-secondary)' }}>{s.detail}</span>
+                                        </div>
+                                    ))}
+                                    {zatcaOnboard.message && <div style={{ marginTop: '6px', fontWeight: 'bold', color: 'var(--accent-success)' }}>{zatcaOnboard.message}</div>}
+                                    {zatcaOnboard.error && <div style={{ marginTop: '6px', color: 'var(--accent-danger, #ef4444)' }}>{zatcaOnboard.error}</div>}
+                                </div>
+                            )}
                             <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '15px' }}>
                                 <input type="checkbox" id="zatcaAutoSend" checked={zatcaConn?.autoSend || false} onChange={e => setZatcaConn({ ...zatcaConn, autoSend: e.target.checked })} style={{ width: '20px', height: '20px', cursor: 'pointer' }} />
                                 <label htmlFor="zatcaAutoSend" style={{ cursor: 'pointer', margin: 0, fontSize: '14px', fontWeight: '500', color: 'var(--text-secondary)' }}>
-                                    {currentLanguage === 'ar' ? 'إرسال الفواتير تلقائياً إلى هيئة الزكاة عند الدفع' : 'Auto-Send to ZATCA on Checkout'}
+                                    {isAr ? 'إرسال الفواتير تلقائياً إلى هيئة الزكاة عند الدفع' : 'Auto-Send to ZATCA on Checkout'}
                                 </label>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', padding: '10px', background: 'rgba(255,255,255,0.02)', borderRadius: 'var(--radius-sm)' }}>
-                                <span style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>{translations[currentLanguage].zatcaStatusLabel || 'Connection Status'}:</span>
-                                <span className={`badge ${zatcaConn?.status === 'CONNECTED' ? 'green' : 'danger'}`}>
-                                    {zatcaConn?.status === 'CONNECTED' ? (translations[currentLanguage].zatcaStatusConnected || 'CONNECTED') : (translations[currentLanguage].zatcaStatusDisconnected || 'DISCONNECTED')}
-                                </span>
-                            </div>
-                            <div style={{ display: 'flex', gap: '12px' }}>
-                                <button type="button" className="btn btn-secondary" style={{ flexGrow: 1 }} onClick={async () => {
-                                    try {
-                                        const token = localStorage.getItem('token');
-                                        const res = await fetch('/api/zatca/onboard', {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                                            body: JSON.stringify({ otp: zatcaConn?.otp, env: zatcaConn?.env, deviceSerial: zatcaConn?.deviceSerial })
-                                        });
-                                        const data = await res.json();
-                                        if (res.ok) {
-                                            const newConn = {
-                                                ...zatcaConn,
-                                                clientId: data.zatca?.certificate || zatcaConn.clientId,
-                                                clientSecret: data.zatca?.secret || zatcaConn.clientSecret,
-                                                status: 'CONNECTED'
-                                            };
-                                            setZatcaConn(newConn);
-                                            alert(currentLanguage === 'ar' ? 'تم إنشاء المفاتيح بنجاح!' : 'Cryptographic Keys generated successfully!');
-                                        } else {
-                                            alert('Error: ' + data.error);
-                                        }
-                                    } catch (e) {
-                                        alert('Error onboarding device');
-                                    }
-                                }}>
-                                    {currentLanguage === 'ar' ? 'تهيئة الجهاز (إنشاء مفاتيح)' : 'Onboard Device (Generate Keys)'}
-                                </button>
-                                <button type="button" className="btn btn-primary" style={{ flexGrow: 1 }} onClick={() => {
-                                    setZatcaConn({ ...zatcaConn, status: 'CONNECTED' });
-                                    alert(currentLanguage === 'ar' ? 'تم تسجيل الجهاز بنجاح والحصول على CCSID!' : 'Device successfully registered & CCSID token retrieved from ZATCA!');
-                                }}>
-                                    {translations[currentLanguage].registerDevice || 'Register Device'}
-                                </button>
-                            </div>
-                            </>)}
+                                </>);
+                            })()}
 
                             {/* The form had no submit button, so ZATCA settings only saved when Enter was pressed */}
                             <button type="submit" className="btn btn-primary" style={{ width: '100%', marginTop: '14px' }}>

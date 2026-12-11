@@ -686,6 +686,8 @@ router.post('/api/settings', authenticateToken, async (req, res) => {
             let settings = await Settings.findOne({ tenantId });
             // Drop license/tenant fields and keep stored secrets the client sent back empty
             const update = sanitizeSettingsUpdate(req.body, settings);
+            // Certificates/keys come only from ZATCA onboarding; the form may change mode, env, auto-send, serial
+            if ('zatcaConn' in update) update.zatcaConn = mergeZatcaConnUpdate(plainZatcaConn(settings), req.body.zatcaConn);
             if (settings) {
                 Object.assign(settings, update);
                 await settings.save();
@@ -698,7 +700,12 @@ router.post('/api/settings', authenticateToken, async (req, res) => {
             if (!mockDb.settingsTenant) {
                 mockDb.settingsTenant = { 'default': { ...mockDb.settings, tenantId: 'default' } };
             }
+            // Start from the store's current settings (the default store's live in mockDb.settings until first saved)
+            if (!mockDb.settingsTenant[tenantId]) {
+                mockDb.settingsTenant[tenantId] = { ...(tenantId === 'default' ? mockDb.settings : {}), tenantId };
+            }
             const update = sanitizeSettingsUpdate(req.body, mockDb.settingsTenant[tenantId]);
+            if ('zatcaConn' in update) update.zatcaConn = mergeZatcaConnUpdate(plainZatcaConn(mockDb.settingsTenant[tenantId]), req.body.zatcaConn);
             mockDb.settingsTenant[tenantId] = { ...mockDb.settingsTenant[tenantId], ...update, tenantId };
             res.json(mockDb.settingsTenant[tenantId]);
         }
@@ -1234,106 +1241,181 @@ router.post('/api/invoices', authenticateToken, async (req, res) => {
     }
 });
 
+// --- ZATCA onboarding -------------------------------------------------------
+// Real ZATCA flow (Fatoora portal):
+//   1. Compliance CSID: send a CSR with the OTP from the Fatoora portal
+//   2. Compliance checks: sign and send sample simplified invoice, credit note and debit note
+//   3. Production CSID: exchange the compliance certificate for the one used to report invoices
+// Nothing is saved unless all three steps succeed, so a failed attempt keeps the current setup.
+const ZATCA_DEFAULT_SERIAL = '1-26I|2-POS|3-ed22f1d8-e6a2-1118-9b58-d9a8f11e445f';
+
+async function loadTenantSettings(tenantId) {
+    if (global.isMongoConnected) return Settings.findOne({ tenantId });
+    return (mockDb.settingsTenant && mockDb.settingsTenant[tenantId]) || (tenantId === 'default' ? mockDb.settings : null);
+}
+
+async function saveZatcaConn(tenantId, zatcaConn) {
+    if (global.isMongoConnected) {
+        await Settings.updateOne({ tenantId }, { $set: { zatcaConn } }, { upsert: true });
+    } else {
+        if (!mockDb.settingsTenant) mockDb.settingsTenant = {};
+        if (!mockDb.settingsTenant[tenantId]) mockDb.settingsTenant[tenantId] = { ...mockDb.settings, tenantId };
+        mockDb.settingsTenant[tenantId].zatcaConn = zatcaConn;
+        if (tenantId === 'default') mockDb.settings.zatcaConn = zatcaConn;
+    }
+}
+
+const plainZatcaConn = (settings) => {
+    const z = settings && settings.zatcaConn;
+    if (!z) return {};
+    return typeof z.toObject === 'function' ? z.toObject() : JSON.parse(JSON.stringify(z));
+};
+
+// What the store must have filled in before ZATCA will issue a certificate
+function zatcaProfileProblems(settings) {
+    const problems = [];
+    const vat = String(settings?.vatNumber || '').replace(/\s/g, '');
+    if (!/^3\d{13}3$/.test(vat)) problems.push('VAT number must be 15 digits, starting and ending with 3 (Settings > Business).');
+    if (!String(settings?.businessName || settings?.companyName || '').trim()) problems.push('Business name is missing (Settings > Business).');
+    return problems;
+}
+
+// The store is registered with ZATCA and can report invoices
+const hasZatcaCredentials = (z) => !!(z && z.status === 'CONNECTED' && z.onboardedAt && z.clientSecret && z.privateKey &&
+    (z.binarySecurityToken || z.clientId) && !['SANDBOX-CSID-SECRET-26I', 'SIMULATED_SECRET'].includes(z.clientSecret));
+
+// Settings > ZATCA may only change these; certificates and keys come from onboarding only
+function mergeZatcaConnUpdate(current = {}, incoming) {
+    if (!incoming || typeof incoming !== 'object') return current;
+    const next = { ...current };
+    if (['connected', 'not_connected'].includes(incoming.mode)) next.mode = incoming.mode;
+    if (typeof incoming.autoSend === 'boolean') next.autoSend = incoming.autoSend;
+    if (typeof incoming.deviceSerial === 'string' && incoming.deviceSerial.trim()) next.deviceSerial = incoming.deviceSerial.trim().slice(0, 200);
+    if (zatcaApi.ZATCA_ENVS.includes(incoming.env) && incoming.env !== current.env) {
+        next.env = incoming.env;
+        next.endpoint = zatcaApi.getBaseUrl(incoming.env);
+        // Certificates belong to one environment: register again for the new one
+        if (current.status === 'CONNECTED') {
+            next.status = 'DISCONNECTED';
+            next.lastError = `Environment changed to ${incoming.env}. Register the device again with an OTP for that environment.`;
+        }
+    }
+    return next;
+}
+
+function buildComplianceSamples(settings) {
+    const now = new Date();
+    const date = now.toISOString().slice(0, 19).replace('T', ' ');
+    const item = [{ id: 'SAMPLE', name: 'Compliance sample item', qty: 1, price: 100 }];
+    return [
+        { label: 'Simplified invoice', inv: { id: 'CMP-INV-1', invoiceTypeCode: '388' } },
+        { label: 'Simplified credit note', inv: { id: 'CMP-CRN-1', invoiceTypeCode: '381', originalInvoiceId: 'CMP-INV-1', refundReason: 'Compliance check - return' } },
+        { label: 'Simplified debit note', inv: { id: 'CMP-DBN-1', invoiceTypeCode: '383', originalInvoiceId: 'CMP-INV-1', noteReason: 'Compliance check - adjustment' } }
+    ].map(({ label, inv }, i) => ({
+        label,
+        invoice: { ...inv, uuid: crypto.randomUUID(), csn: i + 1, date, customer: 'Walk-in Customer', items: item, total: 115, vat: 15, zatcaStatus: 'PENDING' }
+    }));
+}
+
 router.post('/api/zatca/onboard', authenticateToken, async (req, res) => {
+    if (req.user.role !== 'Admin') return res.status(403).json({ error: 'Only an Admin can register the store with ZATCA.' });
+    const steps = [];
     try {
         const tenantId = getTenantId(req);
-        const { otp, env, deviceSerial } = req.body;
-        const targetEnv = env || 'sandbox';
+        const settings = await loadTenantSettings(tenantId);
+        const current = plainZatcaConn(settings);
+        const env = req.body.env || current.env || 'sandbox';
+        const otp = String(req.body.otp || '').trim();
 
-        let settings;
-        if (global.isMongoConnected) {
-            settings = await Settings.findOne({ tenantId });
-        } else {
-            settings = (mockDb.settingsTenant && mockDb.settingsTenant[tenantId]) ? mockDb.settingsTenant[tenantId] : mockDb.settings;
+        if (!zatcaApi.ZATCA_ENVS.includes(env)) return res.status(400).json({ error: `Unknown ZATCA environment "${env}".` });
+        if (!/^\d{6}$/.test(otp)) {
+            return res.status(400).json({ error: env === 'sandbox'
+                ? 'Enter the 6-digit OTP. For the ZATCA developer sandbox the OTP is 123345.'
+                : 'Enter the 6-digit OTP from the Fatoora portal (fatoora.zatca.gov.sa > Onboard new solution unit/device). It is valid for 1 hour.' });
         }
+        const problems = zatcaProfileProblems(settings);
+        if (problems.length) return res.status(400).json({ error: problems.join(' '), problems });
 
-        const orgName = settings?.businessName || settings?.companyName || 'KamySoft ERP';
-        const vatNumber = settings?.vatNumber || '310122393500003';
-        const crNumber = settings?.crNumber || '1010123456';
-        const rawAddress = settings?.businessAddress || settings?.address || 'Riyadh';
-        const city = rawAddress.split(',')[0].trim() || 'Riyadh';
-        const egsSerial = deviceSerial || settings?.zatcaConn?.deviceSerial || '1-26I|2-POS|3-ed22f1d8-e6a2-1118-9b58-d9a8f11e445f';
+        const vatNumber = String(settings.vatNumber).replace(/\s/g, '');
+        const orgName = settings.businessName || settings.companyName;
+        let serial = String(req.body.deviceSerial || current.deviceSerial || '').trim();
+        if (!serial || serial === ZATCA_DEFAULT_SERIAL) serial = `1-26I|2-POS|3-${crypto.randomUUID()}`; // unique per store
+        const addr = zatcaCrypto.parseNationalAddress ? zatcaCrypto.parseNationalAddress(settings) : {};
 
-        const onboarded = zatcaCrypto.onboardDevice(tenantId, {
+        const csrParams = {
             organizationNameAr: orgName,
             organizationNameEn: orgName,
             vatNumber,
-            crNumber,
+            crNumber: settings.crNumber,
             country: 'SA',
-            invoiceType: '1100',
+            invoiceType: '0100', // simplified (B2C) invoices, which is what the POS issues
             commonName: `26I-${vatNumber}`,
-            egsSerialNumber: egsSerial,
-            location: {
-                city,
-                district: city,
-                street: city,
-                buildingNumber: '1234',
-                postalCode: '12211'
-            },
-            businessCategory: settings?.businessType || 'Retail'
-        }, targetEnv);
-
-        let zatcaRes = {
-            certificate: onboarded.certificatePem,
-            secret: 'SANDBOX-CSID-SECRET-26I',
-            mode: 'sandbox-local'
+            egsSerialNumber: serial,
+            location: { street: addr.street, buildingNumber: addr.building, district: addr.district, city: addr.city },
+            businessCategory: settings.businessType || 'Retail'
         };
+        const { csr, privateKey, publicKey } = zatcaCrypto.generateCSR(csrParams, env);
 
-        if (otp && otp !== '123456') {
-            try {
-                const liveRes = await zatcaApi.registerDevice(otp, onboarded.csrPem, targetEnv);
-                zatcaRes = {
-                    certificate: liveRes.certificate,
-                    secret: liveRes.secret,
-                    requestId: liveRes.requestId,
-                    mode: 'zatca-gateway'
-                };
-            } catch (e) {
-                if (targetEnv === 'production') {
-                    return res.status(400).json({ error: 'ZATCA Production Registration failed: ' + e.message });
-                }
-                console.warn('ZATCA Live Gateway unreachable or OTP invalid in non-production; using compliant local CSID:', e.message);
-                zatcaRes.warning = e.message;
+        // 1. Compliance CSID
+        const compliance = await zatcaApi.registerDevice(otp, csr, env);
+        steps.push({ step: 'Compliance certificate', ok: true, detail: `Issued (request ${compliance.requestId})` });
+
+        // 2. Compliance checks
+        let pih = zatcaCrypto.DEFAULT_COMPLIANCE_PREVIOUS_INVOICE_HASH;
+        for (const sample of buildComplianceSamples(settings)) {
+            sample.invoice.pih = pih;
+            const signed = zatcaCrypto.signInvoice({
+                xml: zatcaCrypto.generateZATCAXML(sample.invoice, settings),
+                privateKeyPem: privateKey,
+                certificatePem: compliance.certificatePem
+            });
+            const check = await zatcaApi.complianceCheck(signed.signedXml, signed.invoiceHash, sample.invoice.uuid,
+                compliance.binarySecurityToken, compliance.secret, env);
+            steps.push({ step: `Compliance check: ${sample.label}`, ok: check.passed, detail: check.passed ? check.status : check.errors.join(' | '), warnings: check.warnings });
+            if (!check.passed) {
+                return res.status(400).json({ error: `ZATCA rejected the ${sample.label.toLowerCase()}: ${check.errors.join(' | ')}`, steps });
             }
+            pih = signed.invoiceHash;
         }
+
+        // 3. Production CSID
+        const production = await zatcaApi.getProductionCsid(compliance.requestId, compliance.binarySecurityToken, compliance.secret, env);
+        steps.push({ step: 'Production certificate', ok: true, detail: `Issued (request ${production.requestId})` });
+
+        let certExpiresAt = '';
+        try { certExpiresAt = new Date(new crypto.X509Certificate(production.certificatePem).validTo).toISOString(); } catch {}
 
         const connData = {
-            env: targetEnv,
-            endpoint: zatcaApi.getBaseUrl(targetEnv),
-            clientId: zatcaRes.certificate,
-            clientSecret: zatcaRes.secret,
-            privateKey: onboarded.privateKeyPem,
-            publicKey: onboarded.publicKeyPem,
-            csr: onboarded.csrPem,
-            deviceSerial: egsSerial,
-            otp: otp || '123456',
+            ...current,
+            mode: 'connected',
+            env,
+            endpoint: zatcaApi.getBaseUrl(env),
+            clientId: production.certificatePem,
+            binarySecurityToken: production.binarySecurityToken,
+            clientSecret: production.secret,
+            privateKey,
+            publicKey,
+            csr,
+            deviceSerial: serial,
+            otp: '', // single use; not kept
             status: 'CONNECTED',
-            autoSend: settings?.zatcaConn?.autoSend || false,
-            requestId: zatcaRes.requestId || ''
+            requestId: production.requestId,
+            onboardedAt: new Date().toISOString(),
+            certExpiresAt,
+            lastError: ''
         };
-
-        if (global.isMongoConnected) {
-            await Settings.updateOne({ tenantId }, { $set: { zatcaConn: connData } }, { upsert: true });
-        } else {
-            if (!mockDb.settingsTenant) mockDb.settingsTenant = {};
-            if (!mockDb.settingsTenant[tenantId]) mockDb.settingsTenant[tenantId] = { ...mockDb.settings, tenantId };
-            mockDb.settingsTenant[tenantId].zatcaConn = connData;
-            if (tenantId === 'default') {
-                mockDb.settings.zatcaConn = connData;
-            }
-        }
+        await saveZatcaConn(tenantId, connData);
+        // Keep the on-disk keys (used by older code paths) in step with the registered ones
+        try { zatcaCrypto.saveKeys && zatcaCrypto.saveKeys(tenantId, { privateKey, publicKey, certificate: production.certificatePem }); } catch {}
 
         res.json({
-            message: 'Device keys, CSR, and CSID registered successfully',
-            keys: {
-                publicKey: onboarded.publicKeyPem,
-                csr: onboarded.csrPem
-            },
-            zatca: zatcaRes,
-            zatcaConn: connData
+            message: `Registered with ZATCA (${env}). Invoices will now be signed with the ZATCA certificate and can be reported.`,
+            steps,
+            zatcaConn: sanitizeSettings({ zatcaConn: connData }, 'staff').zatcaConn
         });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        steps.push({ step: 'Error', ok: false, detail: err.message });
+        res.status(err.network ? 502 : 400).json({ error: err.message, steps });
     }
 });
 
@@ -1355,92 +1437,86 @@ router.post('/api/invoices/:id/zatca-report', authenticateToken, async (req, res
         if (!isZatcaConnected(settings)) {
             return res.status(400).json({ error: 'ZATCA is set to Not connected (Settings > ZATCA). Switch to Connected to report invoices.', zatcaStatus: invoice.zatcaStatus });
         }
-
-        // Load or auto-provision tenant cryptographic keys & CSID
-        let localKeys = zatcaCrypto.getKeys(tenantId);
-        if (!localKeys) {
-            localKeys = zatcaCrypto.onboardDevice(tenantId, {
-                organizationNameAr: settings.businessName,
-                organizationNameEn: settings.businessName,
-                vatNumber: settings.vatNumber,
-                crNumber: settings.crNumber
-            }, settings?.zatcaConn?.env || 'sandbox');
+        if (invoice.zatcaStatus === 'REPORTED') {
+            return res.json({ message: 'Already reported to ZATCA', zatcaStatus: invoice.zatcaStatus, uuid: invoice.uuid, qrCode: invoice.qrCode });
         }
+        const conn = plainZatcaConn(settings);
+        if (!hasZatcaCredentials(conn)) {
+            return res.status(400).json({
+                error: 'This store is not registered with ZATCA yet. Go to Settings > ZATCA, enter the OTP from the Fatoora portal and press "Register with ZATCA".',
+                zatcaStatus: invoice.zatcaStatus
+            });
+        }
+        const env = conn.env || 'sandbox';
 
-        const cert = settings?.zatcaConn?.clientId || localKeys.certificatePem;
-        const secret = settings?.zatcaConn?.clientSecret || 'SANDBOX-CSID-SECRET-26I';
-        const privateKey = settings?.zatcaConn?.privateKey || localKeys.privateKeyPem;
-        const env = settings?.zatcaConn?.env || 'sandbox';
-
-        // 1. Generate ZATCA Phase 2 UBL 2.1 XML
-        const unsignedXml = zatcaCrypto.generateZATCAXML(invoice, settings);
-
-        // 2. Sign XML with XAdES ECDSA-SHA256 & embed Phase 2 9-tag TLV QR Code
+        // Sign with the ZATCA-issued certificate and the key it was issued for
         const signedResult = zatcaCrypto.signInvoice({
-            xml: unsignedXml,
-            privateKeyPem: privateKey,
-            certificatePem: cert
+            xml: zatcaCrypto.generateZATCAXML(invoice, settings),
+            privateKeyPem: conn.privateKey,
+            certificatePem: conn.clientId
         });
-
         const xmlBase64 = Buffer.from(signedResult.signedXml, 'utf8').toString('base64');
-        const invoiceHashBase64 = signedResult.invoiceHash;
+        const isStandard = invoice.invoiceTypeCodeName === '0100000';
+        const token = conn.binarySecurityToken || conn.clientId;
 
-        // 3. Submit to ZATCA Fatoora API if using live gateway credentials, or verify in local sandbox
-        let gatewayResponse = {
-            reportingStatus: 'REPORTED',
-            validationResults: {
-                status: 'PASS',
-                infoMessages: [{ code: 'XSD_ZATCA_VALID', message: 'UBL 2.1 XML, XAdES-EPES signature, PIH chain, and Phase 2 TLV QR verified.' }],
-                warningMessages: [],
-                errorMessages: []
-            }
-        };
-
-        const isSimulatedSecret = !secret || secret === 'SIMULATED_SECRET' || secret === 'SANDBOX-CSID-SECRET-26I';
-        if (!isSimulatedSecret) {
-            try {
-                const isStandard = invoice.invoiceTypeCodeName === '0100000' || invoice.profileId === 'clearance:1.0';
-                if (isStandard) {
-                    gatewayResponse = await zatcaApi.clearInvoice(xmlBase64, invoiceHashBase64, cert, secret, env, invoice.uuid);
-                } else {
-                    gatewayResponse = await zatcaApi.reportInvoice(xmlBase64, invoiceHashBase64, cert, secret, env, invoice.uuid);
-                }
-            } catch (e) {
-                if (env === 'production') {
-                    return res.status(400).json({ error: 'ZATCA Reporting failed: ' + e.message });
-                }
-                console.warn('ZATCA Live Gateway returned error in non-production mode; falling back to local sandbox clearance:', e.message);
-                gatewayResponse.gatewayWarning = e.message;
-            }
+        let result;
+        try {
+            result = isStandard
+                ? await zatcaApi.clearInvoice(xmlBase64, signedResult.invoiceHash, token, conn.clientSecret, env, invoice.uuid)
+                : await zatcaApi.reportInvoice(xmlBase64, signedResult.invoiceHash, token, conn.clientSecret, env, invoice.uuid);
+        } catch (e) {
+            // ZATCA could not be reached: nothing changes, the invoice can be sent again later
+            return res.status(502).json({ error: e.message, zatcaStatus: invoice.zatcaStatus });
         }
 
-        invoice.xml = signedResult.signedXml;
-        invoice.xmlHash = signedResult.xmlHashHex;
-        invoice.xmlHashBase64 = invoiceHashBase64;
-        invoice.signature = signedResult.signatureHex;
-        invoice.publicKey = signedResult.publicKeyBase64;
-        invoice.certSignature = signedResult.certificateSignature;
-        invoice.qrCode = signedResult.qrCodeBase64;
-        invoice.zatcaStatus = 'REPORTED';
+        invoice.zatcaErrors = result.errors.concat(result.warnings.map(w => `Warning: ${w}`));
+        if (result.accepted) {
+            invoice.xml = result.clearedInvoice ? Buffer.from(result.clearedInvoice, 'base64').toString('utf8') : signedResult.signedXml;
+            invoice.xmlHash = signedResult.xmlHashHex;
+            invoice.xmlHashBase64 = signedResult.invoiceHash;
+            invoice.signature = signedResult.signatureHex;
+            invoice.publicKey = signedResult.publicKeyBase64;
+            invoice.certSignature = signedResult.certificateSignature;
+            invoice.qrCode = signedResult.qrCodeBase64;
+            invoice.zatcaStatus = 'REPORTED';
+            invoice.zatcaReportedAt = new Date().toISOString();
+        } else if (result.httpStatus === 400) {
+            invoice.zatcaStatus = 'REJECTED'; // ZATCA checked it and refused it; fix and send again
+        }
+        if (global.isMongoConnected) await invoice.save();
 
-        if (global.isMongoConnected) {
-            await invoice.save();
+        if (result.httpStatus === 401) {
+            conn.status = 'DISCONNECTED';
+            conn.lastError = 'ZATCA refused the certificate (401). Register the device again.';
+            await saveZatcaConn(tenantId, conn);
+        }
+        if (!result.accepted) {
+            // The developer sandbox issues one fixed sample certificate for ZATCA's test VAT number
+            const sandboxHint = env === 'sandbox' && result.errors.some(e => /certificate-permissions/.test(e))
+                ? ' (The developer sandbox only accepts invoices for its test VAT number 399999999900003. Use Simulation to test with your own VAT number.)' : '';
+            return res.status(result.httpStatus === 401 ? 401 : 400).json({
+                error: `ZATCA did not accept the invoice (${result.status}): ${result.errors.join(' | ')}${sandboxHint}`,
+                zatcaStatus: invoice.zatcaStatus,
+                errors: result.errors,
+                warnings: result.warnings
+            });
         }
 
         res.json({
-            message: 'Reported to ZATCA successfully',
+            message: isStandard ? 'Cleared by ZATCA' : 'Reported to ZATCA',
             zatcaStatus: invoice.zatcaStatus,
+            env,
             uuid: invoice.uuid,
             csn: invoice.csn,
             pih: invoice.pih,
-            invoiceHash: invoiceHashBase64,
+            invoiceHash: signedResult.invoiceHash,
             xmlHash: signedResult.xmlHashHex,
             signature: signedResult.signatureHex,
             publicKey: signedResult.publicKeyBase64,
             certSignature: signedResult.certificateSignature,
             qrCode: signedResult.qrCodeBase64,
-            xml: signedResult.signedXml,
-            gatewayResponse
+            xml: invoice.xml,
+            warnings: result.warnings
         });
     } catch (err) {
         res.status(500).json({ error: err.message });

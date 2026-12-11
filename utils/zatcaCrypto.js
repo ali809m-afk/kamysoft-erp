@@ -17,7 +17,8 @@ const DS_NS = 'http://www.w3.org/2000/09/xmldsig#';
 const XADES_NS = 'http://uri.etsi.org/01903/v1.3.2#';
 
 const CERT_TEMPLATE_NAMES = {
-    sandbox: 'ZATCA-Code-Signing',
+    // Developer portal certificates must ask for the TSTZATCA template
+    sandbox: 'TSTZATCA-Code-Signing',
     production: 'ZATCA-Code-Signing',
     simulation: 'PREZATCA-Code-Signing',
 };
@@ -442,6 +443,14 @@ function onboardDevice(tenantId = 'default', csrParams = {}, environment = 'sand
     };
 }
 
+/** Store a ZATCA-issued key pair and certificate for this tenant */
+function saveKeys(tenantId = 'default', { privateKey, publicKey, certificate }) {
+    if (!fs.existsSync(KEYS_DIR)) fs.mkdirSync(KEYS_DIR, { recursive: true });
+    fs.writeFileSync(path.join(KEYS_DIR, `${tenantId}_private.pem`), privateKey);
+    fs.writeFileSync(path.join(KEYS_DIR, `${tenantId}_public.pem`), publicKey);
+    fs.writeFileSync(path.join(KEYS_DIR, `${tenantId}_cert.pem`), certificate);
+}
+
 /**
  * Load keys if they exist (auto-generates certificate if missing)
  */
@@ -473,9 +482,16 @@ function escapeXml(str) {
     return String(str ?? '')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&apos;');
+        .replace(/>/g, '&gt;');
+    // Quotes are left as-is: this is only used for text, and C14N (which ZATCA hashes) writes them unescaped
+}
+
+// Values read back from the XML for the QR code must be the real text (e.g. "&", not "&amp;")
+function unescapeXml(str) {
+    return String(str ?? '')
+        .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+        .replace(/&amp;/g, '&');
 }
 
 function parseIssueDateTime(dateInput) {
@@ -619,6 +635,9 @@ function generateZATCAXML(invoice = {}, settings = {}) {
     const pih = invoice.pih || invoice.previousInvoiceHash || DEFAULT_COMPLIANCE_PREVIOUS_INVOICE_HASH;
 
     const isCreditNote = invoice.invoiceTypeCode === '381' || invoice.zatcaStatus === 'REFUNDED';
+    const isDebitNote = !isCreditNote && invoice.invoiceTypeCode === '383';
+    // Credit and debit notes must reference the original invoice and give a reason (BR-KSA-17/56)
+    const isNote = isCreditNote || isDebitNote;
     const isStandard = invoice.invoiceTypeCodeName === '0100000' || invoice.profileId === 'clearance:1.0';
     const profileId = isStandard ? 'clearance:1.0' : 'reporting:1.0';
     const typeCode = isCreditNote ? '381' : (invoice.invoiceTypeCode || '388');
@@ -628,17 +647,17 @@ function generateZATCAXML(invoice = {}, settings = {}) {
         ? (invoice.customer?.name || invoice.customer?.nameAr || invoice.customer?.nameEn || 'Walk-in Customer')
         : (invoice.customer || 'Walk-in Customer');
 
-    const billingRefBlock = isCreditNote ? `
+    const billingRefBlock = isNote ? `
   <cac:BillingReference>
     <cac:InvoiceDocumentReference>
       <cbc:ID>${escapeXml(invoice.originalInvoiceId || invoiceId)}</cbc:ID>
     </cac:InvoiceDocumentReference>
   </cac:BillingReference>` : '';
 
-    const paymentMeansBlock = isCreditNote ? `
+    const paymentMeansBlock = isNote ? `
   <cac:PaymentMeans>
     <cbc:PaymentMeansCode>10</cbc:PaymentMeansCode>
-    <cbc:InstructionNote>${escapeXml(invoice.refundReason || 'Customer Return / Refund')}</cbc:InstructionNote>
+    <cbc:InstructionNote>${escapeXml(invoice.refundReason || invoice.noteReason || (isDebitNote ? 'Price adjustment' : 'Customer Return / Refund'))}</cbc:InstructionNote>
   </cac:PaymentMeans>` : '';
 
     const allowanceChargeBlock = discount > 0 ? `
@@ -660,10 +679,7 @@ function generateZATCAXML(invoice = {}, settings = {}) {
         : '';
 
     return `<?xml version="1.0" encoding="UTF-8"?>
-<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
-         xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
-         xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
-         xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2">
+<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2">
   <ext:UBLExtensions>
     <ext:UBLExtension>
       <ext:ExtensionURI>urn:oasis:names:specification:ubl:dsig:enveloped:xades</ext:ExtensionURI>
@@ -807,7 +823,7 @@ function generatePhase2TLV(data) {
     const { issueDate, issueTime } = parseIssueDateTime(data.timestamp);
     const timestamp = data.timestamp && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(String(data.timestamp))
         ? String(data.timestamp).trim()
-        : `${issueDate}T${issueTime}Z`;
+        : `${issueDate}T${issueTime}`;
     const totalWithVat = Number(data.totalWithVat ?? data.invoiceTotal ?? 0).toFixed(2);
     const vatTotal = Number(data.vatTotal ?? 0).toFixed(2);
 
@@ -939,6 +955,10 @@ function signInvoice(xmlOrParams, maybePrivateKeyPem = null) {
         serialNumber = BigInt(`0x${x509.serialNumber}`).toString(10);
     } catch {}
 
+    // QR tag 8 must be the certificate's public key
+    let certPublicKeyBase64 = publicKeyBase64;
+    try { certPublicKeyBase64 = extractSpkiPublicKeyBase64(normalizedCertPem); } catch {}
+
     const certDigestHex = crypto.createHash('sha256').update(certBase64, 'utf8').digest('hex');
     const certDigestBase64 = Buffer.from(certDigestHex, 'utf8').toString('base64');
     const certSignatureBase64 = extractCertificateSignature(normalizedCertPem);
@@ -992,31 +1012,28 @@ function signInvoice(xmlOrParams, maybePrivateKeyPem = null) {
     const taxMatch = signedXml.match(/<cac:TaxTotal>\s*<cbc:TaxAmount[^>]*>([^<]+)<\/cbc:TaxAmount>/);
 
     const qrPayload = {
-        sellerName: qrData?.sellerName || (sellerMatch ? sellerMatch[1] : 'KamySoft ERP'),
+        sellerName: qrData?.sellerName || (sellerMatch ? unescapeXml(sellerMatch[1]) : 'KamySoft ERP'),
         vatNumber: qrData?.vatNumber || (vatMatch ? vatMatch[1] : '310122393500003'),
-        timestamp: qrData?.timestamp || `${dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10)}T${timeMatch ? timeMatch[1] : '12:00:00'}Z`,
+        timestamp: qrData?.timestamp || `${dateMatch ? dateMatch[1] : new Date().toISOString().slice(0, 10)}T${timeMatch ? timeMatch[1] : '12:00:00'}`,
         totalWithVat: qrData?.totalWithVat || (totalMatch ? totalMatch[1] : '0.00'),
         vatTotal: qrData?.vatTotal || (taxMatch ? taxMatch[1] : '0.00'),
         invoiceHash: invoiceHashBase64,
         signatureValue: signatureBase64,
-        publicKey: publicKeyBase64,
+        publicKey: certPublicKeyBase64,
         certificateSignature: qrData?.certificateSignature || certSignatureBase64
     };
 
     const qrCodeBase64 = generatePhase2TLV(qrPayload);
 
-    const qrDocRef = `  <cac:AdditionalDocumentReference>
-    <cbc:ID>QR</cbc:ID>
-    <cac:Attachment>
-      <cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">${qrCodeBase64}</cbc:EmbeddedDocumentBinaryObject>
-    </cac:Attachment>
-  </cac:AdditionalDocumentReference>\n`;
+    // No whitespace around it: ZATCA hashes the invoice with this element removed, and any
+    // added whitespace would make that hash differ from the one signed here.
+    const qrDocRef = `<cac:AdditionalDocumentReference><cbc:ID>QR</cbc:ID><cac:Attachment><cbc:EmbeddedDocumentBinaryObject mimeCode="text/plain">${qrCodeBase64}</cbc:EmbeddedDocumentBinaryObject></cac:Attachment></cac:AdditionalDocumentReference>`;
 
     const withoutExistingQr = signedXml.replace(
-        /<cac:AdditionalDocumentReference>\s*<cbc:ID>QR<\/cbc:ID>[\s\S]*?<\/cac:AdditionalDocumentReference>\s*/g,
+        /<cac:AdditionalDocumentReference>\s*<cbc:ID>QR<\/cbc:ID>[\s\S]*?<\/cac:AdditionalDocumentReference>/g,
         ''
     );
-    const sigAnchor = withoutExistingQr.indexOf('  <cac:Signature>');
+    const sigAnchor = withoutExistingQr.indexOf('<cac:Signature>');
     if (sigAnchor !== -1) {
         signedXml = withoutExistingQr.slice(0, sigAnchor) + qrDocRef + withoutExistingQr.slice(sigAnchor);
     }
@@ -1057,7 +1074,9 @@ module.exports = {
     extractCertificateSignature,
     extractSpkiPublicKeyBase64,
     onboardDevice,
+    saveKeys,
     getKeys,
+    parseNationalAddress,
     generateZATCAXML,
     generateInvoiceXml: generateZATCAXML,
     canonicalizeForHash,

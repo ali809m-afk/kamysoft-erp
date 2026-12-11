@@ -65,6 +65,8 @@ const invoiceSchema = new mongoose.Schema({
     total: { type: Number, required: true },
     date: { type: String, required: true },
     zatcaStatus: { type: String, required: true },
+    zatcaErrors: [String],        // last ZATCA errors/warnings for this invoice
+    zatcaReportedAt: { type: String },
     tenantId: { type: String, default: 'default', index: true }
 });
 invoiceSchema.index({ id: 1, tenantId: 1 }, { unique: true });
@@ -247,7 +249,8 @@ const settingsSchema = new mongoose.Schema({
         mode: { type: String, enum: ['connected', 'not_connected'], default: 'connected' },
         env: { type: String, default: 'sandbox' },
         endpoint: { type: String, default: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal' },
-        clientId: { type: String, default: '' },
+        clientId: { type: String, default: '' },              // ZATCA certificate (PEM) issued at onboarding
+        binarySecurityToken: { type: String, default: '' },  // same certificate as ZATCA's API token
         clientSecret: { type: String, default: '' },
         privateKey: { type: String, default: '' },
         publicKey: { type: String, default: '' },
@@ -256,7 +259,10 @@ const settingsSchema = new mongoose.Schema({
         otp: { type: String, default: '' },
         autoSend: { type: Boolean, default: false },
         status: { type: String, default: 'DISCONNECTED' },
-        requestId: { type: String, default: '' }
+        requestId: { type: String, default: '' },
+        onboardedAt: { type: String, default: '' },
+        certExpiresAt: { type: String, default: '' },
+        lastError: { type: String, default: '' }
     }
 });
 const Settings = mongoose.model('Settings', settingsSchema);

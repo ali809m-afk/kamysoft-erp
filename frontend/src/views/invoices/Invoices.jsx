@@ -173,6 +173,10 @@ const Invoices = (props) => {
                                                     } else if (inv.zatcaStatus === 'PENDING') {
                                                         statusBadgeClass = 'gold';
                                                         statusLabel = currentLanguage === 'ar' ? 'معلق الزكاة' : 'PENDING ZATCA';
+                                                    } else if (inv.zatcaStatus === 'REJECTED') {
+                                                        // ZATCA checked it and refused it; the reason is in inv.zatcaErrors
+                                                        statusBadgeClass = 'danger';
+                                                        statusLabel = currentLanguage === 'ar' ? 'مرفوض من الزكاة' : 'REJECTED (ZATCA)';
                                                     } else if (inv.zatcaStatus === 'NOT_CONNECTED') {
                                                         // Made while ZATCA mode was "Not connected": never sent to ZATCA
                                                         statusBadgeClass = 'blue';
@@ -190,7 +194,7 @@ const Invoices = (props) => {
                                                             <td style={{ fontWeight: 'bold' }}>{formatCurrency(inv.total)}</td>
                                                             <td>{formatCurrency(inv.vat || (inv.total - (inv.total / 1.15)))}</td>
                                                             <td>
-                                                                <span className={`badge ${statusBadgeClass}`}>{statusLabel}</span>
+                                                                <span className={`badge ${statusBadgeClass}`} title={(inv.zatcaErrors || []).join('\n') || undefined}>{statusLabel}</span>
                                                             </td>
                                                             <td>
                                                                 <div style={{ display: 'flex', gap: '8px' }}>

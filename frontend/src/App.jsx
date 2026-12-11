@@ -807,12 +807,10 @@ export default function App() {
     const [zatcaConn, setZatcaConn] = useState({
         env: 'sandbox',
         mode: 'connected',
-        endpoint: 'https://developer.zatca.gov.sa/api/v2/invoice',
-        clientId: 'test-client-id-1092837',
-        clientSecret: '••••••••••••••••••••••••',
-        deviceSerial: 'CASHIER-310123456700003',
-        status: 'CONNECTED',
-        autoSend: true,
+        endpoint: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal',
+        deviceSerial: '',
+        status: 'DISCONNECTED', // set only by real ZATCA onboarding (Settings > ZATCA)
+        autoSend: false,
     });
     // ZATCA mode (Settings > ZATCA): 'connected' signs and reports invoices, 'not_connected' does neither
     const zatcaConnected = ((zatcaConn && zatcaConn.mode) || 'connected') === 'connected';
@@ -1539,7 +1537,7 @@ export default function App() {
             setManualDiscount(d => ({ ...d, value: '' }));
             setCouponInput('');
 
-            if (zatcaConnected && zatcaConn.autoSend) {
+            if (zatcaConnected && zatcaConn.autoSend && zatcaConn.status === 'CONNECTED' && zatcaConn.onboardedAt) {
                 fetch(`/api/invoices/${newInv.id}/zatca-report`, { method: 'POST', headers: headers })
                 .then(res => res.json().then(data => ({ ok: res.ok, data })))
                 .then(({ ok, data }) => {
@@ -3284,7 +3282,9 @@ const handleB2BSubmit = () => {
                                         <h3>{currentLanguage === 'ar' ? 'وضع الربط مع هيئة الزكاة' : 'ZATCA mode'}</h3>
                                         <div style={{ color: zatcaConnected ? 'var(--accent-success)' : 'var(--text-secondary)', fontWeight: 'bold' }}>
                                             {zatcaConnected
-                                                ? (currentLanguage === 'ar' ? `متصل (${zatcaConn.env || 'sandbox'})` : `Connected (${zatcaConn.env || 'sandbox'})`)
+                                                ? (zatcaConn.status === 'CONNECTED' && zatcaConn.onboardedAt
+                                                    ? (currentLanguage === 'ar' ? `متصل ومسجّل (${zatcaConn.env || 'sandbox'})` : `Connected and registered (${zatcaConn.env || 'sandbox'})`)
+                                                    : (currentLanguage === 'ar' ? 'متصل، لكن الجهاز غير مسجّل لدى الهيئة بعد' : 'Connected, but not registered with ZATCA yet'))
                                                 : (currentLanguage === 'ar' ? 'غير متصل: لا تُرسل الفواتير إلى الهيئة' : 'Not connected: invoices are not reported')}
                                         </div>
                                         <div style={{ fontSize: '12px', color: 'var(--text-secondary)', marginTop: '4px' }}>

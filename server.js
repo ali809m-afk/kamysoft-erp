@@ -541,12 +541,12 @@ function generateZATCAXML(invoice, settings) {
             env: 'sandbox',
             endpoint: 'https://gw-fatoora.zatca.gov.sa/e-invoicing/developer-portal',
             clientId: defaultKeys.certificatePem,
-            clientSecret: 'SANDBOX-CSID-SECRET-26I',
+            clientSecret: '', // set only by real ZATCA onboarding (Settings > ZATCA)
             privateKey: defaultKeys.privateKeyPem,
             publicKey: defaultKeys.publicKeyPem,
             csr: defaultKeys.csrPem,
             deviceSerial: '1-26I|2-POS|3-ed22f1d8-e6a2-1118-9b58-d9a8f11e445f',
-            status: 'CONNECTED',
+            status: 'DISCONNECTED',
             autoSend: false
         };
     }
